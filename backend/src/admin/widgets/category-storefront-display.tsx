@@ -471,7 +471,7 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
           {text("homeSubtitle", { hint: "{names} puts in the tiles' names." })}
           {hasChildren && text("homePriceUnit", { placeholder: "e.g. box", hint: "After the tile price: box → From $40/box." })}
           {picture("homeBanner", "Optional wide picture under the title (about 2000 × 700). Shown whole, never cropped.")}
-          {state.form.homeBanner ? picture("homeBannerPhone", "Optional taller copy for phones. Blank: the wide one.") : null}
+          {state.form.homeBanner ? picture("homeBannerPhone", "A taller copy for phones. Blank: no banner on phones (and a section with only the banner is hidden there).") : null}
           {state.form.homeBanner ? text("homeBannerHref", { placeholder: pageHref, hint: "Where a click on the banner goes, e.g. /brands/rainbow." }) : null}
           {state.form.homeBanner ? text("homeBannerAlt", { placeholder: data.name, hint: "What the banner shows, for screen readers and Google." }) : null}
         </>
