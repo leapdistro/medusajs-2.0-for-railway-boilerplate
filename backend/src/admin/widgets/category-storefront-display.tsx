@@ -62,13 +62,34 @@ const HOME_FIELDS: Field[] = [
   { key: "homeShopAllHref", label: "Shop All link", hint: "Adds a Shop All tile linking here, e.g. /products?cannabinoid=cbd", kind: "text" },
 ]
 
+/* Home banner (owner, 2026-11-29): a wide picture under this category's
+ * home section title (storefront HomeShowcase .home-banner). Needs a home
+ * page position; a section can be only the banner. */
+const BANNER_FIELDS: Field[] = [
+  { key: "homeBanner", label: "Banner image", hint: "Wide picture, shown at its own proportions (about 2000 × 700 works well).", kind: "text" },
+  { key: "homeBannerPhone", label: "Phone banner (optional)", hint: "A taller copy for phones (e.g. 1080 × 1080). Blank: the wide one.", kind: "text" },
+  { key: "homeBannerAlt", label: "Banner description", hint: "What the picture shows, for screen readers and Google. Blank: the category name.", kind: "text" },
+  { key: "homeBannerHref", label: "Banner link", hint: "Where a tap goes, e.g. /brands/rainbow. Blank: this category's page.", kind: "text" },
+]
+const IMAGE_KEYS = new Set(["homeBanner", "homeBannerPhone"])
+
+async function uploadImage(file: File): Promise<string> {
+  const fd = new FormData()
+  fd.append("files", file, file.name.replace(/[^A-Za-z0-9._-]+/g, "-") || "banner.jpg")
+  const res = await fetch("/admin/uploads", { method: "POST", credentials: "include", body: fd })
+  const json = await res.json().catch(() => ({}))
+  const url = json?.files?.[0]?.url
+  if (!res.ok || !url) throw new Error(json?.message ?? `Upload failed (${res.status})`)
+  return url
+}
+
 const PRODUCT_FIELDS: Field[] = [
   { key: "productMeta", label: "Product card line", hint: "Small line on each product card, e.g. Pre-Rolls · 30/box · 1.5g each. Blank: the top category's name.", kind: "text" },
   { key: "filterLabel", label: "Filter name", hint: "Name of the subcategory filter on the shop page, e.g. Tier. Blank: Type.", kind: "text" },
   { key: "seoTitle", label: "Page title", hint: "Browser/Google title of this category's page. Blank: built from the category names.", kind: "text" },
 ]
 
-const ALL_KEYS = [...TILE_FIELDS, ...HOME_FIELDS, ...PRODUCT_FIELDS].map((f) => f.key)
+const ALL_KEYS = [...TILE_FIELDS, ...HOME_FIELDS, ...BANNER_FIELDS, ...PRODUCT_FIELDS].map((f) => f.key)
 const NUMBER_KEYS = new Set([...TILE_FIELDS, ...HOME_FIELDS].filter((f) => f.kind === "number").map((f) => f.key))
 
 type Form = Record<string, string> & { accent: string; cannabinoid: string }
@@ -108,6 +129,22 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
   const [labels, setLabels] = useState<Labels>(initial.labels)
   const [fields, setFields] = useState<ProductField[]>(readFields((data.metadata as any)?.productFields))
   const [saving, setSaving] = useState(false)
+  const [uploading, setUploading] = useState<string | null>(null)
+
+  const upload = async (key: string, file: File | undefined) => {
+    if (!file) return
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type)) { toast.error("Use a JPEG, PNG or WebP picture."); return }
+    setUploading(key)
+    try {
+      const url = await uploadImage(file)
+      set(key, url)
+      toast.success("Picture uploaded", { description: "Press Save to put it on the site." })
+    } catch (e: any) {
+      toast.error("Upload failed", { description: e?.message ?? "Network error" })
+    } finally {
+      setUploading(null)
+    }
+  }
 
   useEffect(() => {
     const next = formFrom(data.metadata as Record<string, unknown> | null)
@@ -168,6 +205,29 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
     }
   }
 
+  const renderImageField = (f: Field) => (
+    <div key={f.key} className="flex flex-col gap-2">
+      <Label size="small">{f.label}</Label>
+      {form[f.key] ? (
+        <img src={form[f.key]} alt="" style={{ width: "100%", maxHeight: 220, objectFit: "contain", borderRadius: 7, border: "1px solid var(--border-base, #e5e7eb)", background: "#ECEDDF" }} />
+      ) : (
+        <div className="rounded-md border border-dashed border-ui-border-strong px-3 py-6 text-center">
+          <Text size="xsmall" className="text-ui-fg-subtle">No picture yet</Text>
+        </div>
+      )}
+      <div className="flex items-center gap-2">
+        <Button size="small" variant="secondary" asChild disabled={uploading !== null}>
+          <label style={{ cursor: "pointer" }}>
+            {uploading === f.key ? "Uploading…" : form[f.key] ? "Replace" : "Upload"}
+            <input type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => { upload(f.key, e.target.files?.[0]); e.currentTarget.value = "" }} />
+          </label>
+        </Button>
+        {form[f.key] ? <Button size="small" variant="transparent" onClick={() => set(f.key, "")}>Remove</Button> : null}
+      </div>
+      {f.hint && <Text size="xsmall" className="text-ui-fg-subtle">{f.hint}</Text>}
+    </div>
+  )
+
   const renderField = (f: Field) => (
     <div key={f.key} className="flex flex-col gap-1">
       <Label size="small" htmlFor={`sf-${f.key}`}>{f.label}</Label>
@@ -216,6 +276,13 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
       <div className="flex flex-col gap-4 px-6 py-4">
         <Text size="small" weight="plus">Home page section</Text>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">{HOME_FIELDS.map(renderField)}</div>
+        <div>
+          <Text size="small" weight="plus">Home banner</Text>
+          <Text size="xsmall" className="text-ui-fg-subtle">A wide picture under the section title, above the tiles. Needs a home page position above; a section can be just the banner.</Text>
+        </div>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          {BANNER_FIELDS.map((f) => (IMAGE_KEYS.has(f.key) ? renderImageField(f) : renderField(f)))}
+        </div>
       </div>
       <div className="flex flex-col gap-4 px-6 py-4">
         <div>
