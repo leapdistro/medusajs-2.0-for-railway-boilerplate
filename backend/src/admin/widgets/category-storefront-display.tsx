@@ -19,7 +19,7 @@ import { StepBar, type Step } from "../components/marketing/step-bar"
  *     before it has sub-categories, e.g. Gummies), one with
  *     sub-categories (their tiles make the section) or one already on the
  *     home page; not for a tier.
- *   3 Save: what changed, plus the rarely used settings under "More
+ *   3 Review: what changed, plus the rarely used settings under "More
  *     settings" (sort order, Google title, filter name, Shop All link,
  *     product card line, cannabinoid, labels, extra product fields).
  *
@@ -278,7 +278,7 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
   const steps: (Step & { id: "tile" | "home" | "save" })[] = [
     { id: "tile", key: "tile", label: "Tile & page" },
     ...(hasChildren || !parent || saved.form.homeOrder ? [{ id: "home" as const, key: "home", label: "Home page" }] : []),
-    { id: "save", key: "save", label: "Save" },
+    { id: "save", key: "save", label: "Review" },
   ]
   const at = Math.min(step, steps.length - 1)
   const current = steps[at].id
@@ -467,7 +467,7 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
               : "1 = first.",
           })}
           {text("homeTitle", { placeholder: data.name, hint: "{count} puts in the number of tiles." })}
-          {text("homeTitleAccent", { hint: "Shown after the title with a butter highlight." })}
+          {text("homeTitleAccent", { hint: "A word from the title gets a butter highlight; any other word is added after the title, highlighted." })}
           {text("homeSubtitle", { hint: "{names} puts in the tiles' names." })}
           {hasChildren && text("homePriceUnit", { placeholder: "e.g. box", hint: "After the tile price: box → From $40/box." })}
           {picture("homeBanner", "Optional wide picture under the title (about 2000 × 700). Shown whole, never cropped.")}
@@ -495,10 +495,11 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
           ))}
         </div>
       ) : (
-        <Text size="small" className="text-ui-fg-subtle">Nothing changed since the last save.</Text>
+        <Text size="small" className="text-ui-fg-subtle">Everything is saved. The site shows it within a minute.</Text>
       )}
       <div>
-        <Button onClick={save} isLoading={saving} disabled={!dirty || blocked}>Save</Button>
+        {dirty ? <Button onClick={save} isLoading={saving} disabled={blocked}>Save changes</Button> : null}
+        {blocked ? <Text size="xsmall" style={{ color: "#B91C1C" }}>Fix the field marked in red before saving.</Text> : null}
       </div>
 
       <details className="rounded-md border border-ui-border-base px-3 py-2">
@@ -571,7 +572,7 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
             <Text size="small" className="text-ui-fg-subtle">How {data.name} looks on hempmbs.com.</Text>
           </div>
           <div className="flex items-center gap-2">
-            {dirty ? <Text size="xsmall" className="text-ui-fg-subtle">Unsaved changes</Text> : null}
+            <Text size="xsmall" className="text-ui-fg-subtle">{dirty ? "Unsaved changes" : "All saved"}</Text>
             <Button size="small" variant={dirty ? "primary" : "secondary"} onClick={save} isLoading={saving} disabled={!dirty || blocked}>Save</Button>
           </div>
         </div>
