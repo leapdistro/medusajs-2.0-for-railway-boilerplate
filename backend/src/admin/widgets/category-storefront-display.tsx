@@ -1,23 +1,36 @@
 import { defineWidgetConfig } from "@medusajs/admin-sdk"
 import type { DetailWidgetProps, AdminProductCategory } from "@medusajs/framework/types"
-import { Button, Checkbox, Container, Heading, Input, Label, Select, Text, Textarea, toast } from "@medusajs/ui"
-import { useEffect, useState } from "react"
+import { Button, Checkbox, Container, Heading, Input, Label, Select, Switch, Text, Textarea, toast } from "@medusajs/ui"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { StepBar, type Step } from "../components/marketing/step-bar"
 
 /**
- * Category detail widget — "Storefront display".
+ * Category detail widget: "Storefront display".
  *
  * Edits the category.metadata keys the storefront reads for this
- * category (mbs-storefront src/lib/categories.ts): its tile (image,
- * colour, order, small lines), its intro copy, whether its children
- * get a home-page section, and how the products under it behave. A new
- * category is set up here, with no code change.
+ * category (mbs-storefront src/lib/categories.ts). Owner, 2026-11-30
+ * ("too confusing… make it look like our marketing"): three short steps
+ * with a progress bar and a live preview, showing only what applies to
+ * this category:
+ *   1 Tile & page: picture, colour, intro; tile line / retail value only
+ *     when its parent has a home section (they show only there), coming
+ *     soon only for a category shown as a tile (it has a parent).
+ *   2 Home page: for a top-level category (a banner-only section works
+ *     before it has sub-categories, e.g. Gummies), one with
+ *     sub-categories (their tiles make the section) or one already on the
+ *     home page; not for a tier.
+ *   3 Save: what changed, plus the rarely used settings under "More
+ *     settings" (sort order, Google title, filter name, Shop All link,
+ *     product card line, cannabinoid, labels, extra product fields).
  *
- * Product settings apply to every category below this one; the nearest
- * level that sets a key wins (Flower → CBD → Classic).
+ * The preview is the storefront's own /preview/category page in a frame,
+ * drawn with the real tile, page header and home section components from
+ * the unsaved form (postMessage; that page only listens to this admin's
+ * origin). Changes are kept across steps and saved together.
  *
  * Medusa replaces a category's metadata wholesale on update, so the
  * save re-reads the current metadata and changes only these keys;
- * other keys (tier_key, variants, …) are kept.
+ * other keys (tier_key, variants, homeEyebrow…) are kept.
  */
 
 /* Tile colours the storefront has styles for (globals.css). */
@@ -42,63 +55,46 @@ const CANNABINOIDS: { value: string; label: string }[] = [
   { value: "thc-p", label: "THC-P" },
 ]
 
-type Field = { key: string; label: string; hint?: string; kind: "text" | "number" | "textarea" }
-
-const TILE_FIELDS: Field[] = [
-  { key: "tileImage", label: "Tile image", hint: "Path or URL. Blank: /images/<top category>/<handle>.png", kind: "text" },
-  { key: "sortOrder", label: "Sort order", hint: "Lower first. Blank: Medusa's order.", kind: "number" },
-  { key: "tileMeta", label: "Tile line", hint: "Small line above the name on the home page, e.g. 30 pre-rolls per box", kind: "text" },
-  { key: "tileRetail", label: "Retail value", hint: "Shown as \"Retail …\" on the home tile, e.g. 2/$10", kind: "text" },
-  { key: "intro", label: "Intro", hint: "Shown on the category page. Blank: a generic line.", kind: "textarea" },
-]
-
-const HOME_FIELDS: Field[] = [
-  { key: "homeOrder", label: "Home page position", hint: "Set a number to give this category's children a home-page section (1 = first). Blank: none.", kind: "number" },
-  { key: "homeEyebrow", label: "Eyebrow", hint: "Small label above the title. Blank: the category name.", kind: "text" },
-  { key: "homeTitle", label: "Title", hint: "{count} = number of tiles, {s} = \"s\" unless one. Blank: the category name.", kind: "text" },
-  { key: "homeTitleAccent", label: "Title word in red", kind: "text" },
-  { key: "homeSubtitle", label: "Subtitle", hint: "{names} = the tiles' names joined with \"and\".", kind: "text" },
-  { key: "homePriceUnit", label: "Price unit", hint: "Shown after the price: qp → From $200/qp", kind: "text" },
-  { key: "homeShopAllHref", label: "Shop All link", hint: "Adds a Shop All tile linking here, e.g. /products?cannabinoid=cbd", kind: "text" },
-]
-
-/* Home banner (owner, 2026-11-29): a wide picture under this category's
- * home section title (storefront HomeShowcase .home-banner). Needs a home
- * page position; a section can be only the banner. */
-const BANNER_FIELDS: Field[] = [
-  { key: "homeBanner", label: "Banner image", hint: "Wide picture, shown at its own proportions (about 2000 × 700 works well).", kind: "text" },
-  { key: "homeBannerPhone", label: "Phone banner (optional)", hint: "A taller copy for phones (e.g. 1080 × 1080). Blank: the wide one.", kind: "text" },
-  { key: "homeBannerAlt", label: "Banner description", hint: "What the picture shows, for screen readers and Google. Blank: the category name.", kind: "text" },
-  { key: "homeBannerHref", label: "Banner link", hint: "Where a tap goes, e.g. /brands/rainbow. Blank: this category's page.", kind: "text" },
-]
-const IMAGE_KEYS = new Set(["homeBanner", "homeBannerPhone"])
-
-async function uploadImage(file: File): Promise<string> {
-  const fd = new FormData()
-  fd.append("files", file, file.name.replace(/[^A-Za-z0-9._-]+/g, "-") || "banner.jpg")
-  const res = await fetch("/admin/uploads", { method: "POST", credentials: "include", body: fd })
-  const json = await res.json().catch(() => ({}))
-  const url = json?.files?.[0]?.url
-  if (!res.ok || !url) throw new Error(json?.message ?? `Upload failed (${res.status})`)
-  return url
+/* Every text/number key this panel manages, with its label (also used in
+ * the Save step's "what changes" list). */
+const LABELS: Record<string, string> = {
+  tileImage: "Picture",
+  tileMeta: "Tile line",
+  tileRetail: "Retail value",
+  intro: "Intro",
+  homeOrder: "Home page position",
+  homeTitle: "Section title",
+  homeTitleAccent: "Highlighted word",
+  homeSubtitle: "Subtitle",
+  homePriceUnit: "Price unit",
+  homeBanner: "Banner",
+  homeBannerPhone: "Phone banner",
+  homeBannerHref: "Banner link",
+  homeBannerAlt: "Banner description",
+  sortOrder: "Sort order",
+  filterLabel: "Filter name",
+  seoTitle: "Google title",
+  productMeta: "Product card line",
+  homeShopAllHref: "Shop All link",
 }
-
-const PRODUCT_FIELDS: Field[] = [
-  { key: "productMeta", label: "Product card line", hint: "Small line on each product card, e.g. Pre-Rolls · 30/box · 1.5g each. Blank: the top category's name.", kind: "text" },
-  { key: "filterLabel", label: "Filter name", hint: "Name of the subcategory filter on the shop page, e.g. Tier. Blank: Type.", kind: "text" },
-  { key: "seoTitle", label: "Page title", hint: "Browser/Google title of this category's page. Blank: built from the category names.", kind: "text" },
-]
-
-const ALL_KEYS = [...TILE_FIELDS, ...HOME_FIELDS, ...BANNER_FIELDS, ...PRODUCT_FIELDS].map((f) => f.key)
-const NUMBER_KEYS = new Set([...TILE_FIELDS, ...HOME_FIELDS].filter((f) => f.kind === "number").map((f) => f.key))
+const OTHER_LABELS: Record<string, string> = {
+  accent: "Colour", comingSoon: "Coming soon", cannabinoid: "Cannabinoid", labels: "Shelf labels", productFields: "Extra product fields",
+}
+const TEXT_KEYS = Object.keys(LABELS)
+const NUMBER_KEYS = new Set(["homeOrder", "sortOrder"])
+const PICTURE_KEYS = new Set(["tileImage", "homeBanner", "homeBannerPhone"])
 
 type Form = Record<string, string> & { accent: string; cannabinoid: string }
-
+type Labels = "inherit" | "yes" | "no"
 /* Extra product fields this category adds (e.g. "mg per piece" for
- * edibles). Products below the category fill them in on their own page
- * ("Category fields"); the storefront lists filled ones as specs. The key
- * is fixed when a field is added, so renaming the label keeps values. */
+ * edibles). Products below fill them in on their own page; the key is
+ * fixed when a field is added, so renaming the label keeps values. */
 type ProductField = { key: string; label: string; unit?: string; /** added since the last save: key follows the name */ fresh?: boolean }
+type State = { form: Form; comingSoon: boolean; labels: Labels; fields: ProductField[] }
+type Cat = {
+  id: string; name: string; handle: string; parent_category_id: string | null
+  metadata: Record<string, unknown> | null; rank?: number | null; is_active?: boolean; is_internal?: boolean
+}
 
 function readFields(v: unknown): ProductField[] {
   if (!Array.isArray(v)) return []
@@ -109,36 +105,234 @@ function readFields(v: unknown): ProductField[] {
 
 const slug = (s: string) => s.toLowerCase().trim().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "")
 
-/* labels is three-way: set true, set false (stops it inheriting), or unset. */
-type Labels = "inherit" | "yes" | "no"
-
-function formFrom(meta: Record<string, unknown> | null | undefined): { form: Form; comingSoon: boolean; labels: Labels } {
+function stateFrom(meta: Record<string, unknown> | null | undefined): State {
   const m = meta ?? {}
   const form: Form = {
     accent: typeof m.accent === "string" && m.accent ? m.accent : NONE,
     cannabinoid: typeof m.cannabinoid === "string" && m.cannabinoid ? m.cannabinoid : NONE,
   }
-  for (const k of ALL_KEYS) form[k] = m[k] == null ? "" : String(m[k])
-  return { form, comingSoon: m.comingSoon === true, labels: m.labels === true ? "yes" : m.labels === false ? "no" : "inherit" }
+  for (const k of TEXT_KEYS) form[k] = m[k] == null ? "" : String(m[k])
+  return {
+    form,
+    comingSoon: m.comingSoon === true,
+    labels: m.labels === true ? "yes" : m.labels === false ? "no" : "inherit",
+    fields: readFields(m.productFields),
+  }
+}
+
+/* The state written onto a metadata object (the save, and the preview's
+ * draft). Only this panel's keys change. */
+function applyState(base: Record<string, unknown>, s: State): Record<string, unknown> {
+  const metadata: Record<string, unknown> = { ...base }
+  for (const k of TEXT_KEYS) {
+    const v = s.form[k].trim()
+    if (!v || (NUMBER_KEYS.has(k) && !Number.isFinite(Number(v)))) delete metadata[k]
+    else metadata[k] = NUMBER_KEYS.has(k) ? Number(v) : v
+  }
+  if (s.form.accent === NONE) delete metadata.accent
+  else metadata.accent = s.form.accent
+  if (s.comingSoon) metadata.comingSoon = true
+  else delete metadata.comingSoon
+  if (s.form.cannabinoid === NONE) delete metadata.cannabinoid
+  else metadata.cannabinoid = s.form.cannabinoid
+  if (s.labels === "inherit") delete metadata.labels
+  else metadata.labels = s.labels === "yes"
+  const clean = s.fields.map((f) => ({ key: f.key, label: f.label.trim(), ...(f.unit?.trim() ? { unit: f.unit.trim() } : {}) }))
+  if (clean.length > 0) metadata.productFields = clean
+  else delete metadata.productFields
+  return metadata
+}
+
+async function uploadImage(file: File): Promise<string> {
+  const fd = new FormData()
+  fd.append("files", file, file.name.replace(/[^A-Za-z0-9._-]+/g, "-") || "picture.jpg")
+  const res = await fetch("/admin/uploads", { method: "POST", credentials: "include", body: fd })
+  const json = await res.json().catch(() => ({}))
+  const url = json?.files?.[0]?.url
+  if (!res.ok || !url) throw new Error(json?.message ?? `Upload failed (${res.status})`)
+  return url
+}
+
+const DESKTOP_W = 1280
+const PHONE_W = 390
+
+/* The storefront's /preview/category page in a frame, scaled to fit. */
+function LivePreview({ storefront, payload }: { storefront: string | null; payload: unknown }) {
+  const frame = useRef<HTMLIFrameElement>(null)
+  const box = useRef<HTMLDivElement>(null)
+  const [device, setDevice] = useState<"desktop" | "phone">("desktop")
+  const [width, setWidth] = useState(600)
+  const [height, setHeight] = useState(600)
+  /* Bumped each time the page in the frame says it's ready (first load or
+   * a reload), so the draft is sent again. 0 = not ready yet. */
+  const [readyTick, setReadyTick] = useState(0)
+  const origin = useMemo(() => { try { return storefront ? new URL(storefront).origin : null } catch { return null } }, [storefront])
+
+  useEffect(() => {
+    const el = box.current
+    if (!el) return
+    const ro = new ResizeObserver(() => setWidth(el.clientWidth))
+    ro.observe(el)
+    setWidth(el.clientWidth)
+    return () => ro.disconnect()
+  }, [])
+
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (e.origin !== origin || e.source !== frame.current?.contentWindow) return
+      if (e.data?.type === "mbs-preview-ready") setReadyTick((n) => n + 1)
+      if (e.data?.type === "mbs-preview-height" && Number.isFinite(e.data.height)) setHeight(Math.max(200, e.data.height))
+    }
+    window.addEventListener("message", onMessage)
+    return () => window.removeEventListener("message", onMessage)
+  }, [origin])
+
+  /* The draft goes over shortly after typing stops, and again on ready. */
+  useEffect(() => {
+    if (!readyTick || !origin || !payload) return
+    const t = setTimeout(() => frame.current?.contentWindow?.postMessage(payload, origin), 150)
+    return () => clearTimeout(t)
+  }, [payload, origin, readyTick])
+
+  const frameW = device === "desktop" ? DESKTOP_W : PHONE_W
+  const scale = Math.min(1, width / frameW)
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center justify-between gap-2">
+        <Text size="small" weight="plus">Preview</Text>
+        <div className="flex gap-1">
+          {(["desktop", "phone"] as const).map((d) => (
+            <Button key={d} size="small" variant={device === d ? "secondary" : "transparent"} onClick={() => setDevice(d)}>
+              {d === "desktop" ? "Desktop" : "Phone"}
+            </Button>
+          ))}
+        </div>
+      </div>
+      <div ref={box} style={{ width: "100%" }}>
+        {storefront ? (
+          <div style={{ width: frameW * scale, height: height * scale, overflow: "hidden", borderRadius: 8, border: "1px solid var(--border-base, #e5e7eb)", background: "#FFF9ED", margin: device === "phone" ? "0 auto" : undefined }}>
+            <iframe
+              ref={frame}
+              title="Storefront preview"
+              src={`${storefront}/preview/category`}
+              style={{ width: frameW, height, border: 0, transform: `scale(${scale})`, transformOrigin: "0 0", display: "block" }}
+            />
+          </div>
+        ) : (
+          <Text size="small" className="text-ui-fg-subtle">Loading preview…</Text>
+        )}
+      </div>
+      <Text size="xsmall" className="text-ui-fg-muted">Unsaved changes show here straight away. Prices show as $••• in the preview.</Text>
+    </div>
+  )
 }
 
 const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProductCategory>) => {
-  const initial = formFrom(data.metadata as Record<string, unknown> | null)
-  const [form, setForm] = useState<Form>(initial.form)
-  const [comingSoon, setComingSoon] = useState(initial.comingSoon)
-  const [labels, setLabels] = useState<Labels>(initial.labels)
-  const [fields, setFields] = useState<ProductField[]>(readFields((data.metadata as any)?.productFields))
+  const [saved, setSaved] = useState<State>(() => stateFrom(data.metadata as Record<string, unknown> | null))
+  const [state, setState] = useState<State>(saved)
+  const [cats, setCats] = useState<Cat[] | null>(null)
+  const [storefront, setStorefront] = useState<string | null>(null)
+  const [step, setStep] = useState(0)
   const [saving, setSaving] = useState(false)
   const [uploading, setUploading] = useState<string | null>(null)
+  const [wide, setWide] = useState(true)
+  const rootRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const s = stateFrom(data.metadata as Record<string, unknown> | null)
+    setSaved(s)
+    setState(s)
+    setStep(0)
+  }, [data.id])
+
+  useEffect(() => {
+    fetch("/admin/product-categories?limit=1000&fields=id,name,handle,parent_category_id,metadata,rank,is_active,is_internal", { credentials: "include" })
+      .then((r) => r.json())
+      .then((j) => setCats(j.product_categories ?? []))
+      .catch(() => setCats([]))
+    fetch("/admin/mbs/storefront", { credentials: "include" })
+      .then((r) => r.json())
+      .then((j) => setStorefront(typeof j.url === "string" ? j.url : null))
+      .catch(() => setStorefront(null))
+  }, [data.id])
+
+  /* Form beside the preview when there's room; stacked otherwise. */
+  useEffect(() => {
+    const el = rootRef.current
+    if (!el) return
+    const ro = new ResizeObserver(() => setWide(el.clientWidth >= 980))
+    ro.observe(el)
+    setWide(el.clientWidth >= 980)
+    return () => ro.disconnect()
+  }, [])
+
+  const byId = useMemo(() => new Map((cats ?? []).map((c) => [c.id, c])), [cats])
+  const hasChildren = (cats ?? []).some((c) => c.parent_category_id === data.id)
+  const parent = data.parent_category_id ? byId.get(data.parent_category_id) ?? null : null
+  let top: Cat | null = byId.get(data.id) ?? null
+  while (top?.parent_category_id && byId.get(top.parent_category_id)) top = byId.get(top.parent_category_id)!
+  const parentOnHome = typeof parent?.metadata?.homeOrder === "number"
+  const onHome = state.form.homeOrder.trim() !== ""
+
+  const steps: (Step & { id: "tile" | "home" | "save" })[] = [
+    { id: "tile", key: "tile", label: "Tile & page" },
+    ...(hasChildren || !parent || saved.form.homeOrder ? [{ id: "home" as const, key: "home", label: "Home page" }] : []),
+    { id: "save", key: "save", label: "Save" },
+  ]
+  const at = Math.min(step, steps.length - 1)
+  const current = steps[at].id
+
+  const set = (key: string, value: string) => setState((s) => ({ ...s, form: { ...s.form, [key]: value } }))
+  const setField = (i: number, patch: Partial<ProductField>) =>
+    setState((s) => ({ ...s, fields: s.fields.map((f, j) => (j === i ? { ...f, ...patch } : f)) }))
+
+  const fieldKeys = state.fields.map((f) => f.key)
+  const badFields = state.fields.some((f) => !f.label.trim() || !f.key) || new Set(fieldKeys).size !== fieldKeys.length
+  const bad = [...NUMBER_KEYS].filter((k) => state.form[k].trim() && !Number.isFinite(Number(state.form[k])))
+  const blocked = bad.length > 0 || badFields
+
+  /* What changed since the last save, for the Save step and the button. */
+  const savedMeta = applyState({}, saved)
+  const draftMeta = applyState({}, state)
+  const show = (v: unknown) =>
+    v == null || v === "" ? "blank"
+    : typeof v === "boolean" ? (v ? "yes" : "no")
+    : Array.isArray(v) ? `${v.length} field${v.length === 1 ? "" : "s"}`
+    : String(v)
+  const changes: { key: string; label: string; before: string; after: string }[] = []
+  for (const k of new Set([...Object.keys(savedMeta), ...Object.keys(draftMeta)])) {
+    if (JSON.stringify(savedMeta[k]) === JSON.stringify(draftMeta[k])) continue
+    const label = LABELS[k] ?? OTHER_LABELS[k] ?? k
+    /* Pictures: say what happened, not the long file address. */
+    if (PICTURE_KEYS.has(k)) {
+      changes.push({ key: k, label, before: savedMeta[k] ? "picture" : "none", after: draftMeta[k] ? (savedMeta[k] ? "new picture" : "picture added") : "removed" })
+      continue
+    }
+    changes.push({ key: k, label, before: show(savedMeta[k]), after: show(draftMeta[k]) })
+  }
+  const dirty = changes.length > 0
+
+  /* The preview's category list: what the storefront shows (active,
+   * public), with this category's unsaved metadata. */
+  const view = current === "tile" ? "page" : current === "home" ? "home" : hasChildren || onHome ? "all" : "page"
+  const payload = useMemo(() => {
+    if (!cats) return null
+    const list = cats
+      .filter((c) => c.id === data.id || (c.is_active !== false && c.is_internal !== true))
+      .map((c) => ({
+        id: c.id, name: c.name, handle: c.handle, parent_category_id: c.parent_category_id, rank: c.rank ?? 0,
+        metadata: c.id === data.id ? applyState((c.metadata ?? {}) as Record<string, unknown>, state) : c.metadata,
+      }))
+    return { type: "mbs-category-preview", categories: list, id: data.id, view }
+  }, [cats, state, data.id, view])
 
   const upload = async (key: string, file: File | undefined) => {
     if (!file) return
     if (!/^image\/(jpeg|png|webp)$/.test(file.type)) { toast.error("Use a JPEG, PNG or WebP picture."); return }
     setUploading(key)
     try {
-      const url = await uploadImage(file)
-      set(key, url)
-      toast.success("Picture uploaded", { description: "Press Save to put it on the site." })
+      set(key, await uploadImage(file))
     } catch (e: any) {
       toast.error("Upload failed", { description: e?.message ?? "Network error" })
     } finally {
@@ -146,48 +340,15 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
     }
   }
 
-  useEffect(() => {
-    const next = formFrom(data.metadata as Record<string, unknown> | null)
-    setForm(next.form)
-    setComingSoon(next.comingSoon)
-    setLabels(next.labels)
-    setFields(readFields((data.metadata as any)?.productFields))
-  }, [data.id])
-
-  const set = (key: string, value: string) => setForm((f) => ({ ...f, [key]: value }))
-
-  const fieldKeys = fields.map((f) => f.key)
-  const badFields = fields.some((f) => !f.label.trim() || !f.key) || new Set(fieldKeys).size !== fieldKeys.length
-  const bad = [...NUMBER_KEYS].filter((k) => form[k].trim() && !Number.isFinite(Number(form[k])))
-  const setField = (i: number, patch: Partial<ProductField>) =>
-    setFields((fs) => fs.map((f, j) => (j === i ? { ...f, ...patch } : f)))
-
-  const save = async () => {
-    if (bad.length > 0 || badFields) return
+  const save = useCallback(async () => {
+    if (blocked) return
     setSaving(true)
     try {
       /* Fresh read, so keys saved elsewhere since the page loaded survive. */
       const cur = await fetch(`/admin/product-categories/${data.id}?fields=metadata`, { credentials: "include", cache: "no-store" })
       const curJson = await cur.json()
       if (!cur.ok) throw new Error(curJson?.message ?? `HTTP ${cur.status}`)
-      const metadata: Record<string, unknown> = { ...(curJson.product_category?.metadata ?? {}) }
-      for (const k of ALL_KEYS) {
-        const v = form[k].trim()
-        if (!v) delete metadata[k]
-        else metadata[k] = NUMBER_KEYS.has(k) ? Number(v) : v
-      }
-      if (form.accent === NONE) delete metadata.accent
-      else metadata.accent = form.accent
-      if (comingSoon) metadata.comingSoon = true
-      else delete metadata.comingSoon
-      if (form.cannabinoid === NONE) delete metadata.cannabinoid
-      else metadata.cannabinoid = form.cannabinoid
-      if (labels === "inherit") delete metadata.labels
-      else metadata.labels = labels === "yes"
-      const cleanFields = fields.map((f) => ({ key: f.key, label: f.label.trim(), ...(f.unit?.trim() ? { unit: f.unit.trim() } : {}) }))
-      if (cleanFields.length > 0) metadata.productFields = cleanFields
-      else delete metadata.productFields
-
+      const metadata = applyState({ ...(curJson.product_category?.metadata ?? {}) }, state)
       const res = await fetch(`/admin/product-categories/${data.id}`, {
         method: "POST",
         credentials: "include",
@@ -196,103 +357,167 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
       })
       const json = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(json?.message ?? `HTTP ${res.status}`)
-      setFields((fs) => fs.map(({ fresh: _fresh, ...f }) => f))
+      const next = { ...state, fields: state.fields.map(({ fresh: _fresh, ...f }) => f) }
+      setState(next)
+      setSaved(next)
+      setCats((cs) => cs?.map((c) => (c.id === data.id ? { ...c, metadata } : c)) ?? cs)
       toast.success("Storefront display saved", { description: "The site picks it up within a minute." })
     } catch (e: any) {
       toast.error("Couldn't save", { description: e?.message ?? "Network error" })
     } finally {
       setSaving(false)
     }
-  }
+  }, [blocked, data.id, state])
 
-  const renderImageField = (f: Field) => (
-    <div key={f.key} className="flex flex-col gap-2">
-      <Label size="small">{f.label}</Label>
-      {form[f.key] ? (
-        <img src={form[f.key]} alt="" style={{ width: "100%", maxHeight: 220, objectFit: "contain", borderRadius: 7, border: "1px solid var(--border-base, #e5e7eb)", background: "#ECEDDF" }} />
-      ) : (
-        <div className="rounded-md border border-dashed border-ui-border-strong px-3 py-6 text-center">
-          <Text size="xsmall" className="text-ui-fg-subtle">No picture yet</Text>
+  /* ── Field helpers ── */
+
+  const text = (key: string, opts: { hint?: string; placeholder?: string; area?: boolean; number?: boolean } = {}) => (
+    <div key={key} className="flex flex-col gap-1">
+      <Label size="small" htmlFor={`sf-${key}`}>{LABELS[key]}</Label>
+      {opts.area
+        ? <Textarea id={`sf-${key}`} value={state.form[key]} placeholder={opts.placeholder} onChange={(e) => set(key, e.target.value)} rows={3} />
+        : <Input id={`sf-${key}`} size="small" value={state.form[key]} placeholder={opts.placeholder} onChange={(e) => set(key, e.target.value)} inputMode={opts.number ? "numeric" : undefined} />}
+      {opts.hint && <Text size="xsmall" className="text-ui-fg-subtle">{opts.hint}</Text>}
+      {bad.includes(key) && <Text size="xsmall" style={{ color: "#B91C1C" }}>Enter a number, or leave it blank.</Text>}
+    </div>
+  )
+
+  const picture = (key: string, hint: string) => (
+    <div key={key} className="flex flex-col gap-2">
+      <Label size="small">{LABELS[key]}</Label>
+      <div className="flex items-center gap-3">
+        {state.form[key] ? (
+          <img src={state.form[key].startsWith("/") && storefront ? `${storefront}${state.form[key]}` : state.form[key]} alt="" style={{ width: 96, height: 64, objectFit: "contain", borderRadius: 6, border: "1px solid var(--border-base, #e5e7eb)", background: "#ECEDDF", flex: "none" }} />
+        ) : (
+          <div className="rounded-md border border-dashed border-ui-border-strong" style={{ width: 96, height: 64, display: "flex", alignItems: "center", justifyContent: "center", flex: "none" }}>
+            <Text size="xsmall" className="text-ui-fg-muted">None</Text>
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="small" variant="secondary" asChild disabled={uploading !== null}>
+            <label style={{ cursor: "pointer" }}>
+              {uploading === key ? "Uploading…" : state.form[key] ? "Replace" : "Upload"}
+              <input type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => { upload(key, e.target.files?.[0]); e.currentTarget.value = "" }} />
+            </label>
+          </Button>
+          {state.form[key] ? <Button size="small" variant="transparent" onClick={() => set(key, "")}>Remove</Button> : null}
         </div>
-      )}
-      <div className="flex items-center gap-2">
-        <Button size="small" variant="secondary" asChild disabled={uploading !== null}>
-          <label style={{ cursor: "pointer" }}>
-            {uploading === f.key ? "Uploading…" : form[f.key] ? "Replace" : "Upload"}
-            <input type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => { upload(f.key, e.target.files?.[0]); e.currentTarget.value = "" }} />
-          </label>
-        </Button>
-        {form[f.key] ? <Button size="small" variant="transparent" onClick={() => set(f.key, "")}>Remove</Button> : null}
       </div>
-      {f.hint && <Text size="xsmall" className="text-ui-fg-subtle">{f.hint}</Text>}
+      <Text size="xsmall" className="text-ui-fg-subtle">{hint}</Text>
     </div>
   )
 
-  const renderField = (f: Field) => (
-    <div key={f.key} className="flex flex-col gap-1">
-      <Label size="small" htmlFor={`sf-${f.key}`}>{f.label}</Label>
-      {f.kind === "textarea"
-        ? <Textarea id={`sf-${f.key}`} value={form[f.key]} onChange={(e) => set(f.key, e.target.value)} rows={2} />
-        : <Input id={`sf-${f.key}`} size="small" value={form[f.key]} onChange={(e) => set(f.key, e.target.value)}
-            inputMode={f.kind === "number" ? "numeric" : undefined} />}
-      {f.hint && <Text size="xsmall" className="text-ui-fg-subtle">{f.hint}</Text>}
-      {bad.includes(f.key) && <Text size="xsmall" style={{ color: "#B91C1C" }}>Enter a number, or leave it blank.</Text>}
-    </div>
-  )
-
-  /* A saved accent that isn't in the list still shows, so saving doesn't drop it. */
-  const accentOptions = form.accent !== NONE && !ACCENTS.some((a) => a.value === form.accent)
-    ? [...ACCENTS, { value: form.accent, label: form.accent }]
+  /* A saved colour that isn't in the list still shows, so saving doesn't drop it. */
+  const accentOptions = state.form.accent !== NONE && !ACCENTS.some((a) => a.value === state.form.accent)
+    ? [...ACCENTS, { value: state.form.accent, label: state.form.accent }]
     : ACCENTS
 
-  return (
-    <Container className="divide-y p-0">
-      <div className="flex items-center justify-between px-6 py-4">
-        <div>
-          <Heading level="h2">Storefront display</Heading>
-          <Text size="small" className="text-ui-fg-subtle">How this category looks on hempmbs.com.</Text>
-        </div>
-        <Button size="small" variant="secondary" disabled={saving || bad.length > 0 || badFields} onClick={save}>
-          {saving ? "Saving…" : "Save"}
-        </Button>
+  /* What the storefront uses when a field is blank (shown as placeholders). */
+  const pageHref = !parent || !top || top.id === data.id ? `/products/${data.handle}` : `/products/${top.handle}/${data.handle}`
+  const defaultIntro = parent && top ? `${data.name} under ${top.name}. Wholesale pricing for approved buyers.` : `${data.name}. Wholesale pricing for approved buyers.`
+  const otherSections = (cats ?? [])
+    .filter((c) => c.id !== data.id && typeof c.metadata?.homeOrder === "number")
+    .sort((a, b) => (a.metadata!.homeOrder as number) - (b.metadata!.homeOrder as number))
+  const nextPosition = otherSections.length ? Math.max(...otherSections.map((c) => c.metadata!.homeOrder as number)) + 1 : 1
+
+  /* ── Steps ── */
+
+  const tileStep = (
+    <div className="flex flex-col gap-4">
+      {picture("tileImage", parent
+        ? "Shown on the tile. Blank: the picture of the category above, or of its first sub-category."
+        : "Shown as this category's icon on the shop tabs, and on sub-category tiles that have no picture of their own.")}
+      <div className="flex flex-col gap-1">
+        <Label size="small">Colour</Label>
+        <Select value={state.form.accent} onValueChange={(v) => set("accent", v)}>
+          <Select.Trigger><Select.Value /></Select.Trigger>
+          <Select.Content>
+            <Select.Item value={NONE}>None (black)</Select.Item>
+            {accentOptions.map((a) => <Select.Item key={a.value} value={a.value}>{a.label}</Select.Item>)}
+          </Select.Content>
+        </Select>
+        <Text size="xsmall" className="text-ui-fg-subtle">Tints the tile{parent ? " and the top of this category's page" : ""}.</Text>
       </div>
-      <div className="grid grid-cols-1 gap-4 px-6 py-4 md:grid-cols-2">
-        <div className="flex flex-col gap-1">
-          <Label size="small">Tile colour</Label>
-          <Select value={form.accent} onValueChange={(v) => set("accent", v)}>
-            <Select.Trigger><Select.Value /></Select.Trigger>
-            <Select.Content>
-              <Select.Item value={NONE}>None (black)</Select.Item>
-              {accentOptions.map((a) => <Select.Item key={a.value} value={a.value}>{a.label}</Select.Item>)}
-            </Select.Content>
-          </Select>
-        </div>
-        {TILE_FIELDS.map(renderField)}
+      {parent && parentOnHome && text("tileMeta", { placeholder: "e.g. 30 pre-rolls per box", hint: "Small line above the name on the home page tile." })}
+      {parent && parentOnHome && text("tileRetail", { placeholder: "e.g. 2/$10", hint: "Shown as \"Retail …\" on the home page tile." })}
+      {text("intro", { area: true, placeholder: defaultIntro, hint: "The line under the title on this category's page. Blank: the grey text." })}
+      {parent && (
         <div className="flex items-center gap-2">
-          <Checkbox id="sf-coming-soon" checked={comingSoon} onCheckedChange={(v) => setComingSoon(v === true)} />
-          <Label size="small" htmlFor="sf-coming-soon">Coming soon (tile dimmed, not clickable)</Label>
+          <Checkbox id="sf-coming-soon" checked={state.comingSoon} onCheckedChange={(v) => setState((s) => ({ ...s, comingSoon: v === true }))} />
+          <Label size="small" htmlFor="sf-coming-soon">Coming soon (tile dimmed, can't be opened)</Label>
         </div>
+      )}
+    </div>
+  )
+
+  const homeStep = (
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center gap-3">
+        <Switch id="sf-home" checked={onHome} onCheckedChange={(v) => set("homeOrder", v ? String(saved.form.homeOrder || nextPosition) : "")} />
+        <Label size="small" htmlFor="sf-home">Show on the home page</Label>
       </div>
-      <div className="flex flex-col gap-4 px-6 py-4">
-        <Text size="small" weight="plus">Home page section</Text>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">{HOME_FIELDS.map(renderField)}</div>
-        <div>
-          <Text size="small" weight="plus">Home banner</Text>
-          <Text size="xsmall" className="text-ui-fg-subtle">A wide picture under the section title, above the tiles. Needs a home page position above; a section can be just the banner.</Text>
+      {!onHome ? (
+        <Text size="small" className="text-ui-fg-subtle">Turn it on to give {data.name} its own home page section{hasChildren ? ", with its sub-categories as tiles" : ""} and an optional banner.</Text>
+      ) : (
+        <>
+          {text("homeOrder", {
+            number: true,
+            hint: otherSections.length
+              ? `1 = first. Now: ${otherSections.map((c) => `${c.metadata!.homeOrder} ${c.name}`).join(", ")}.`
+              : "1 = first.",
+          })}
+          {text("homeTitle", { placeholder: data.name, hint: "{count} puts in the number of tiles." })}
+          {text("homeTitleAccent", { hint: "Shown after the title with a butter highlight." })}
+          {text("homeSubtitle", { hint: "{names} puts in the tiles' names." })}
+          {hasChildren && text("homePriceUnit", { placeholder: "e.g. box", hint: "After the tile price: box → From $40/box." })}
+          {picture("homeBanner", "Optional wide picture under the title (about 2000 × 700). Shown whole, never cropped.")}
+          {state.form.homeBanner ? picture("homeBannerPhone", "Optional taller copy for phones. Blank: the wide one.") : null}
+          {state.form.homeBanner ? text("homeBannerHref", { placeholder: pageHref, hint: "Where a click on the banner goes, e.g. /brands/rainbow." }) : null}
+          {state.form.homeBanner ? text("homeBannerAlt", { placeholder: data.name, hint: "What the banner shows, for screen readers and Google." }) : null}
+        </>
+      )}
+    </div>
+  )
+
+  const clip = (s: string) => (s.length > 60 ? `${s.slice(0, 57)}…` : s)
+  const saveStep = (
+    <div className="flex flex-col gap-4">
+      {dirty ? (
+        <div className="flex flex-col gap-1">
+          <Text size="small" weight="plus">What changes</Text>
+          {changes.map((c) => (
+            <Text key={c.key} size="small" style={{ wordBreak: "break-word" }}>
+              <span className="text-ui-fg-subtle">{c.label}:</span>{" "}
+              <span style={{ textDecoration: "line-through", opacity: 0.6 }}>{clip(c.before)}</span>
+              {" → "}
+              <span>{clip(c.after)}</span>
+            </Text>
+          ))}
         </div>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {BANNER_FIELDS.map((f) => (IMAGE_KEYS.has(f.key) ? renderImageField(f) : renderField(f)))}
-        </div>
+      ) : (
+        <Text size="small" className="text-ui-fg-subtle">Nothing changed since the last save.</Text>
+      )}
+      <div>
+        <Button onClick={save} isLoading={saving} disabled={!dirty || blocked}>Save</Button>
       </div>
-      <div className="flex flex-col gap-4 px-6 py-4">
-        <div>
-          <Text size="small" weight="plus">Products in this category</Text>
-          <Text size="xsmall" className="text-ui-fg-subtle">Applies to every category below this one too. A lower category's setting wins.</Text>
-        </div>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+
+      <details className="rounded-md border border-ui-border-base px-3 py-2">
+        <summary style={{ cursor: "pointer" }} className="txt-compact-small-plus">
+          More settings <span className="txt-compact-xsmall text-ui-fg-subtle">· rarely needed</span>
+        </summary>
+        <div className="flex flex-col gap-4 pt-3">
+          {text("sortOrder", { number: true, hint: "Lower comes first among its neighbours. Blank: the order in the category list." })}
+          {text("seoTitle", { hint: "This page's title in the browser tab and on Google. Blank: built from the names." })}
+          {hasChildren && text("filterLabel", { placeholder: "Type", hint: "Name of the sub-category filter on the shop page, e.g. Tier." })}
+          {hasChildren && onHome && text("homeShopAllHref", { hint: "Adds a Shop All tile to the home section linking here, e.g. /products?cannabinoid=cbd." })}
+          <div>
+            <Text size="small" weight="plus">Products in this category</Text>
+            <Text size="xsmall" className="text-ui-fg-subtle">Also applies to every category below this one; a lower category's setting wins.</Text>
+          </div>
+          {text("productMeta", { placeholder: top?.name ?? data.name, hint: "Small line on each product card, e.g. Gummies · 10 per pouch." })}
           <div className="flex flex-col gap-1">
             <Label size="small">Cannabinoid</Label>
-            <Select value={form.cannabinoid} onValueChange={(v) => set("cannabinoid", v)}>
+            <Select value={state.form.cannabinoid} onValueChange={(v) => set("cannabinoid", v)}>
               <Select.Trigger><Select.Value /></Select.Trigger>
               <Select.Content>
                 <Select.Item value={NONE}>Same as the category above</Select.Item>
@@ -303,7 +528,7 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
           </div>
           <div className="flex flex-col gap-1">
             <Label size="small">Shelf labels</Label>
-            <Select value={labels} onValueChange={(v) => setLabels(v as Labels)}>
+            <Select value={state.labels} onValueChange={(v) => setState((s) => ({ ...s, labels: v as Labels }))}>
               <Select.Trigger><Select.Value /></Select.Trigger>
               <Select.Content>
                 <Select.Item value="inherit">Same as the category above</Select.Item>
@@ -311,30 +536,62 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
                 <Select.Item value="no">No labels</Select.Item>
               </Select.Content>
             </Select>
-            <Text size="xsmall" className="text-ui-fg-subtle">Only buyers with labels switched on see the print buttons.</Text>
           </div>
-          {PRODUCT_FIELDS.map(renderField)}
-        </div>
-        <div className="flex flex-col gap-2">
-          <div>
-            <Label size="small">Extra product fields</Label>
-            <Text size="xsmall" className="text-ui-fg-subtle">Fields every product below this category gets on its page (e.g. "Per piece", unit "mg"). Filled ones show on the storefront as specs.</Text>
-          </div>
-          {fields.map((f, i) => (
-            <div key={i} className="flex items-center gap-2">
-              <Input size="small" placeholder="Field name" value={f.label}
-                onChange={(e) => setField(i, f.fresh ? { label: e.target.value, key: slug(e.target.value) } : { label: e.target.value })} />
-              <Input size="small" placeholder="Unit (optional)" className="w-40" value={f.unit ?? ""} onChange={(e) => setField(i, { unit: e.target.value })} />
-              <Button size="small" variant="transparent" onClick={() => setFields((fs) => fs.filter((_, j) => j !== i))}>Remove</Button>
+          <div className="flex flex-col gap-2">
+            <div>
+              <Label size="small">Extra product fields</Label>
+              <Text size="xsmall" className="text-ui-fg-subtle">Fields every product below gets on its page (e.g. "Per piece", unit "mg"). Filled ones show on the site as specs.</Text>
             </div>
-          ))}
-          {badFields && <Text size="xsmall" style={{ color: "#B91C1C" }}>Each field needs a name, and names must differ.</Text>}
-          <div>
-            <Button size="small" variant="secondary" onClick={() => setFields((fs) => [...fs, { key: "", label: "", fresh: true }])}>Add field</Button>
+            {state.fields.map((f, i) => (
+              <div key={i} className="flex items-center gap-2">
+                <Input size="small" placeholder="Field name" value={f.label}
+                  onChange={(e) => setField(i, f.fresh ? { label: e.target.value, key: slug(e.target.value) } : { label: e.target.value })} />
+                <Input size="small" placeholder="Unit" style={{ width: 110 }} value={f.unit ?? ""} onChange={(e) => setField(i, { unit: e.target.value })} />
+                <Button size="small" variant="transparent" onClick={() => setState((s) => ({ ...s, fields: s.fields.filter((_, j) => j !== i) }))}>Remove</Button>
+              </div>
+            ))}
+            {badFields && <Text size="xsmall" style={{ color: "#B91C1C" }}>Each field needs a name, and names must differ.</Text>}
+            <div>
+              <Button size="small" variant="secondary" onClick={() => setState((s) => ({ ...s, fields: [...s.fields, { key: "", label: "", fresh: true }] }))}>Add field</Button>
+            </div>
           </div>
         </div>
-      </div>
-    </Container>
+      </details>
+    </div>
+  )
+
+  const body = current === "tile" ? tileStep : current === "home" ? homeStep : saveStep
+
+  return (
+    <div ref={rootRef}>
+      <Container className="divide-y p-0">
+        <div className="flex items-center justify-between gap-3 px-6 py-4">
+          <div>
+            <Heading level="h2">Storefront display</Heading>
+            <Text size="small" className="text-ui-fg-subtle">How {data.name} looks on hempmbs.com.</Text>
+          </div>
+          <div className="flex items-center gap-2">
+            {dirty ? <Text size="xsmall" className="text-ui-fg-subtle">Unsaved changes</Text> : null}
+            <Button size="small" variant={dirty ? "primary" : "secondary"} onClick={save} isLoading={saving} disabled={!dirty || blocked}>Save</Button>
+          </div>
+        </div>
+        <div className="px-6 py-4">
+          <StepBar steps={steps} current={at} reached={steps.length - 1} onPick={setStep} />
+        </div>
+        <div className="px-6 py-4" style={{ display: "grid", gap: 24, gridTemplateColumns: wide ? "minmax(300px, 380px) minmax(0, 1fr)" : "minmax(0, 1fr)", alignItems: "start" }}>
+          <div className="flex flex-col gap-4">
+            {body}
+            <div className="flex items-center justify-between pt-2">
+              {at > 0 ? <Button size="small" variant="transparent" onClick={() => setStep(at - 1)}>Back</Button> : <span />}
+              {at < steps.length - 1 ? <Button size="small" variant="secondary" onClick={() => setStep(at + 1)}>Continue</Button> : null}
+            </div>
+          </div>
+          <div style={wide ? { position: "sticky", top: 16 } : undefined}>
+            <LivePreview storefront={storefront} payload={payload} />
+          </div>
+        </div>
+      </Container>
+    </div>
   )
 }
 
