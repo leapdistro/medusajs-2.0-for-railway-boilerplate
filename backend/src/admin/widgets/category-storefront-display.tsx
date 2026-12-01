@@ -9,17 +9,19 @@ import { StepBar, type Step } from "../components/marketing/step-bar"
  *
  * Edits the category.metadata keys the storefront reads for this
  * category (mbs-storefront src/lib/categories.ts). Owner, 2026-11-30
- * ("too confusing… make it look like our marketing"): three short steps
- * with a progress bar and a live preview, showing only what applies to
- * this category:
+ * ("too confusing… make it look like our marketing"): short steps with
+ * a progress bar and a live preview, showing only what applies to this
+ * category:
  *   1 Tile & page: picture, colour, intro; tile line / retail value only
  *     when its parent has a home section (they show only there), coming
  *     soon only for a category shown as a tile (it has a parent).
- *   2 Home page: for a top-level category (a banner-only section works
- *     before it has sub-categories, e.g. Gummies), one with
- *     sub-categories (their tiles make the section) or one already on the
- *     home page; not for a tier.
- *   3 Review: what changed, plus the rarely used settings under "More
+ *   2 Home page: for a top-level category, one with sub-categories
+ *     (their tiles make the section) or one already on the home page; not
+ *     for a tier. A section shows only once it has tiles.
+ *   3 Page banner: a wide picture under this category's page header
+ *     (owner, 2026-12-01: the Gummies banner belongs on the Gummies page,
+ *     not the home page), optional phone copy, link and description.
+ *   4 Review: what changed, plus the rarely used settings under "More
  *     settings" (sort order, Google title, filter name, Shop All link,
  *     product card line, cannabinoid, labels, extra product fields).
  *
@@ -67,10 +69,10 @@ const LABELS: Record<string, string> = {
   homeTitleAccent: "Highlighted word",
   homeSubtitle: "Subtitle",
   homePriceUnit: "Price unit",
-  homeBanner: "Banner",
-  homeBannerPhone: "Phone banner",
-  homeBannerHref: "Banner link",
-  homeBannerAlt: "Banner description",
+  banner: "Banner",
+  bannerPhone: "Phone banner",
+  bannerHref: "Banner link",
+  bannerAlt: "Banner description",
   sortOrder: "Sort order",
   filterLabel: "Filter name",
   seoTitle: "Google title",
@@ -82,7 +84,11 @@ const OTHER_LABELS: Record<string, string> = {
 }
 const TEXT_KEYS = Object.keys(LABELS)
 const NUMBER_KEYS = new Set(["homeOrder", "sortOrder"])
-const PICTURE_KEYS = new Set(["tileImage", "homeBanner", "homeBannerPhone"])
+const PICTURE_KEYS = new Set(["tileImage", "banner", "bannerPhone"])
+/* The banner used to sit in the home section under homeBanner* (2026-11-29).
+ * It's read into banner* when the category has none yet, and the old keys
+ * are dropped on the next save. */
+const OLD_BANNER: [string, string][] = [["banner", "homeBanner"], ["bannerPhone", "homeBannerPhone"], ["bannerHref", "homeBannerHref"], ["bannerAlt", "homeBannerAlt"]]
 
 type Form = Record<string, string> & { accent: string; cannabinoid: string }
 type Labels = "inherit" | "yes" | "no"
@@ -112,6 +118,9 @@ function stateFrom(meta: Record<string, unknown> | null | undefined): State {
     cannabinoid: typeof m.cannabinoid === "string" && m.cannabinoid ? m.cannabinoid : NONE,
   }
   for (const k of TEXT_KEYS) form[k] = m[k] == null ? "" : String(m[k])
+  if (!form.banner && typeof m.homeBanner === "string" && m.homeBanner) {
+    for (const [k, old] of OLD_BANNER) form[k] = m[old] == null ? "" : String(m[old])
+  }
   return {
     form,
     comingSoon: m.comingSoon === true,
@@ -124,6 +133,7 @@ function stateFrom(meta: Record<string, unknown> | null | undefined): State {
  * draft). Only this panel's keys change. */
 function applyState(base: Record<string, unknown>, s: State): Record<string, unknown> {
   const metadata: Record<string, unknown> = { ...base }
+  for (const [, old] of OLD_BANNER) delete metadata[old]
   for (const k of TEXT_KEYS) {
     const v = s.form[k].trim()
     if (!v || (NUMBER_KEYS.has(k) && !Number.isFinite(Number(v)))) delete metadata[k]
@@ -275,9 +285,10 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
   const parentOnHome = typeof parent?.metadata?.homeOrder === "number"
   const onHome = state.form.homeOrder.trim() !== ""
 
-  const steps: (Step & { id: "tile" | "home" | "save" })[] = [
+  const steps: (Step & { id: "tile" | "home" | "banner" | "save" })[] = [
     { id: "tile", key: "tile", label: "Tile & page" },
     ...(hasChildren || !parent || saved.form.homeOrder ? [{ id: "home" as const, key: "home", label: "Home page" }] : []),
+    { id: "banner", key: "banner", label: "Page banner" },
     { id: "save", key: "save", label: "Review" },
   ]
   const at = Math.min(step, steps.length - 1)
@@ -315,7 +326,7 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
 
   /* The preview's category list: what the storefront shows (active,
    * public), with this category's unsaved metadata. */
-  const view = current === "tile" ? "page" : current === "home" ? "home" : hasChildren || onHome ? "all" : "page"
+  const view = current === "tile" || current === "banner" ? "page" : current === "home" ? "home" : hasChildren || onHome ? "all" : "page"
   const payload = useMemo(() => {
     if (!cats) return null
     const list = cats
@@ -457,7 +468,10 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
         <Label size="small" htmlFor="sf-home">Show on the home page</Label>
       </div>
       {!onHome ? (
-        <Text size="small" className="text-ui-fg-subtle">Turn it on to give {data.name} its own home page section{hasChildren ? ", with its sub-categories as tiles" : ""} and an optional banner.</Text>
+        <Text size="small" className="text-ui-fg-subtle">
+          Turn it on to give {data.name} its own home page section{hasChildren ? ", with its sub-categories as tiles" : ""}.
+          {!hasChildren ? " The section shows once it has sub-categories." : ""}
+        </Text>
       ) : (
         <>
           {text("homeOrder", {
@@ -470,12 +484,17 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
           {text("homeTitleAccent", { hint: "A word from the title gets a butter highlight; any other word is added after the title, highlighted." })}
           {text("homeSubtitle", { hint: "{names} puts in the tiles' names." })}
           {hasChildren && text("homePriceUnit", { placeholder: "e.g. box", hint: "After the tile price: box → From $40/box." })}
-          {picture("homeBanner", "Optional wide picture under the title (about 2000 × 700). Shown whole, never cropped.")}
-          {state.form.homeBanner ? picture("homeBannerPhone", "A taller copy for phones. Blank: no banner on phones (and a section with only the banner is hidden there).") : null}
-          {state.form.homeBanner ? text("homeBannerHref", { placeholder: pageHref, hint: "Where a click on the banner goes, e.g. /brands/rainbow." }) : null}
-          {state.form.homeBanner ? text("homeBannerAlt", { placeholder: data.name, hint: "What the banner shows, for screen readers and Google." }) : null}
         </>
       )}
+    </div>
+  )
+
+  const bannerStep = (
+    <div className="flex flex-col gap-4">
+      {picture("banner", `Optional wide picture under the header of ${data.name}'s page (${pageHref}), about 2000 × 700. Shown whole, never cropped.`)}
+      {state.form.banner ? picture("bannerPhone", "A taller copy for phones. Blank: no banner on phones.") : null}
+      {state.form.banner ? text("bannerHref", { hint: "Where a click on the banner goes, e.g. /brands/rainbow. Blank: the banner isn't a link." }) : null}
+      {state.form.banner ? text("bannerAlt", { placeholder: data.name, hint: "What the banner shows, for screen readers and Google." }) : null}
     </div>
   )
 
@@ -561,7 +580,7 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
     </div>
   )
 
-  const body = current === "tile" ? tileStep : current === "home" ? homeStep : saveStep
+  const body = current === "tile" ? tileStep : current === "home" ? homeStep : current === "banner" ? bannerStep : saveStep
 
   return (
     <div ref={rootRef}>
