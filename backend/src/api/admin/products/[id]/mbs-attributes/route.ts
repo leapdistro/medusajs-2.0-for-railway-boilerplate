@@ -9,6 +9,9 @@ type MbsAttributesPayload = {
   potency?: number | null
   thca_percent?: string | null
   total_cannabinoids_percent?: string | null
+  d9_percent?: string | null
+  cbd_percent?: string | null
+  cbg_percent?: string | null
   effects?: string[] | null
   coa_url?: string | null
   batch_id?: string | null

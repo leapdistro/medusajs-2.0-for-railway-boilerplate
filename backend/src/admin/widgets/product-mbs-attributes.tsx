@@ -47,6 +47,9 @@ type Form = {
   potency: string
   thca_percent: string
   total_cannabinoids_percent: string
+  d9_percent: string
+  cbd_percent: string
+  cbg_percent: string
   effects: string[]
   coa_url: string
   batch_id: string
@@ -58,6 +61,9 @@ const EMPTY_FORM: Form = {
   potency: "",
   thca_percent: "",
   total_cannabinoids_percent: "",
+  d9_percent: "",
+  cbd_percent: "",
+  cbg_percent: "",
   effects: [],
   coa_url: "",
   batch_id: "",
@@ -101,6 +107,9 @@ const ProductMbsAttributesWidget = ({ data }: DetailWidgetProps<AdminProduct>) =
             attributes.total_cannabinoids_percent != null
               ? String(attributes.total_cannabinoids_percent)
               : "",
+          d9_percent: attributes.d9_percent != null ? String(attributes.d9_percent) : "",
+          cbd_percent: attributes.cbd_percent != null ? String(attributes.cbd_percent) : "",
+          cbg_percent: attributes.cbg_percent != null ? String(attributes.cbg_percent) : "",
           effects: Array.isArray(attributes.effects) ? attributes.effects : [],
           coa_url: attributes.coa_url ?? "",
           batch_id: attributes.batch_id ?? "",
@@ -134,6 +143,9 @@ const ProductMbsAttributesWidget = ({ data }: DetailWidgetProps<AdminProduct>) =
         potency: form.potency ? Number(form.potency) : null,
         thca_percent: form.thca_percent || null,
         total_cannabinoids_percent: form.total_cannabinoids_percent || null,
+        d9_percent: form.d9_percent.trim() || null,
+        cbd_percent: form.cbd_percent.trim() || null,
+        cbg_percent: form.cbg_percent.trim() || null,
         effects: form.effects.length ? form.effects : null,
         coa_url: form.coa_url || null,
         batch_id: form.batch_id || null,
@@ -253,6 +265,21 @@ const ProductMbsAttributesWidget = ({ data }: DetailWidgetProps<AdminProduct>) =
             placeholder="24.3"
           />
         </div>
+        {/* D9 / CBD / CBG (owner, 2026-12-02): in the category's potency
+          * unit, % unless it sets one (Gummies: mg per gummy). A category
+          * on "D9" shows D9, else CBD, else CBG. D9 takes "ND". */}
+        {([["d9_percent", "D9", "e.g. 25.9 or ND"], ["cbd_percent", "CBD", "e.g. 29.2"], ["cbg_percent", "CBG", "e.g. 20.9"]] as const).map(([key, label, ph]) => (
+          <div key={key} className="flex flex-col gap-y-2">
+            <Label size="small" weight="plus">{label}</Label>
+            <Input
+              type="text"
+              inputMode="decimal"
+              value={form[key]}
+              onChange={(e) => setForm({ ...form, [key]: e.target.value })}
+              placeholder={ph}
+            />
+          </div>
+        ))}
         <div className="flex flex-col gap-y-2">
           <Label size="small" weight="plus">Batch ID</Label>
           {/* Lab Sample/Test/Batch identifier from the COA. Receiving's

@@ -55,6 +55,7 @@ const CANNABINOIDS: { value: string; label: string }[] = [
   { value: "cbg", label: "CBG" },
   { value: "thc-a", label: "THC-A" },
   { value: "thc-p", label: "THC-P" },
+  { value: "d9", label: "D9 (else CBD, else CBG)" },
 ]
 
 /* Every text/number key this panel manages, with its label (also used in
@@ -77,6 +78,7 @@ const LABELS: Record<string, string> = {
   filterLabel: "Filter name",
   seoTitle: "Google title",
   productMeta: "Product card line",
+  potencyUnit: "Potency unit",
   homeShopAllHref: "Shop All link",
 }
 const OTHER_LABELS: Record<string, string> = {
@@ -544,8 +546,9 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
                 {CANNABINOIDS.map((c) => <Select.Item key={c.value} value={c.value}>{c.label}</Select.Item>)}
               </Select.Content>
             </Select>
-            <Text size="xsmall" className="text-ui-fg-subtle">Picks the % shown on products, the cannabinoid filter and the label figures.</Text>
+            <Text size="xsmall" className="text-ui-fg-subtle">Picks the figure shown on products, the cannabinoid filter and the label figures. D9: a product with no D9 figure shows its CBD, else its CBG.</Text>
           </div>
+          {text("potencyUnit", { placeholder: "%", hint: "Unit of the cannabinoid figures on products, e.g. mg (per gummy). Blank: %." })}
           <div className="flex flex-col gap-1">
             <Label size="small">Shelf labels</Label>
             <Select value={state.labels} onValueChange={(v) => setState((s) => ({ ...s, labels: v as Labels }))}>

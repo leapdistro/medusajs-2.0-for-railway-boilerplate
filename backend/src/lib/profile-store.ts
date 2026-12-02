@@ -62,10 +62,28 @@ export async function loadProfiles(container: any): Promise<LoadedProfiles> {
     if (profile && entry?.otherCannabinoids === undefined && builtIn?.otherCannabinoids) {
       profile.otherCannabinoids = builtIn.otherCannabinoids
     }
-    if (profile) profiles.push(profile)
+    if (profile) profiles.push(withGroupTables(profile))
     else logger.warn(`[profile-store] skipping invalid category profile "${entry?.key ?? "?"}": ${errors.join("; ")}`)
   }
   return { profiles, source: "settings" }
+}
+
+/** Every price level gets a table (owner, 2026-12-02: Gummies showed only
+ *  Default and Owner Markup). A category with a Default table and no
+ *  Chain of Stores / Low Volume / Distro table is given one named after
+ *  its Default table (rainbow_gummies → rainbow_gummies_tier_2_prices), so
+ *  it shows on every price tab. A new table is empty, and the applies skip
+ *  blank cells, so no price changes until one is typed. Archived
+ *  categories are left alone. */
+export function withGroupTables(profile: ReceivingProfile): ReceivingProfile {
+  const base = profile.tierPricesSettingKey?.trim()
+  if (!base || profile.archived) return profile
+  const stem = base.replace(/_prices$/, "")
+  const tables: PriceTables = { ...(profile.priceTables ?? {}) }
+  for (const level of ["tier_2", "tier_3", "distro"] as const) {
+    if (!tables[level]) tables[level] = `${stem}_${level}_prices`
+  }
+  return { ...profile, priceTables: tables }
 }
 
 /** The profile with this key, or null. Archived profiles are returned
