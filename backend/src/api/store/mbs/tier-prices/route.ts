@@ -98,7 +98,11 @@ export const GET = async (req: MedusaRequest, res: MedusaResponse) => {
     read(prerollKey),
     read(cbdKey),
     read(cbgKey),
-    Promise.all(active.map((p) => read(displayTableFor(p, mode)))),
+    /* A group table's blank cells mean "no group price": the buyer pays
+     * the Default price there (the PriceList has no price for it), so the
+     * home page shows that too, cell by cell, instead of "$•••" (owner,
+     * 2026-12-02: new group tables start empty). */
+    Promise.all(active.map(async (p) => withDefaults(await read(tableFor(p, "default")), await read(displayTableFor(p, mode))))),
     loadCategoryTree(query),
     /* Which price row each sub-category reads, so the home page can
      * price a tile by its Medusa category. */
@@ -136,4 +140,26 @@ export const GET = async (req: MedusaRequest, res: MedusaResponse) => {
       flower_cbg: cbgKey,
     },
   })
+}
+
+type PriceMap = Record<string, Record<string, unknown>>
+
+/** `table` over `base`, cell by cell: a positive price in `table` wins,
+ *  anything else keeps `base`'s. Null when neither has a row. */
+function withDefaults(base: unknown, table: unknown): PriceMap | null {
+  const isMap = (v: unknown): v is PriceMap => !!v && typeof v === "object" && !Array.isArray(v)
+  if (!isMap(table)) return isMap(base) ? base : null
+  if (!isMap(base) || base === table) return table
+  const out: PriceMap = {}
+  for (const row of new Set([...Object.keys(base), ...Object.keys(table)])) {
+    const merged: Record<string, unknown> = { ...(isMap(base[row]) ? base[row] : {}) }
+    const own = table[row]
+    if (own && typeof own === "object") {
+      for (const [size, v] of Object.entries(own)) {
+        if (typeof v === "number" && Number.isFinite(v) && v > 0) merged[size] = v
+      }
+    }
+    out[row] = merged
+  }
+  return out
 }

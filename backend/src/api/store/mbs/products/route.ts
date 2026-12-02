@@ -119,6 +119,13 @@ export const GET = async (req: MedusaRequest, res: MedusaResponse) => {
     }
   }
 
+  /* No group (signed out, pending, or the lookup failed): Medusa treats a
+   * price list's `customer.groups.id` rule as met when the context has no
+   * customer at all, and picks the cheapest, so visitors were sent Owner
+   * Stores prices (found 2026-12-02: flower QP $240 for $350, gummies $31
+   * for $40). A group id no list names makes every rule fail: Default. */
+  if (!pricingContext.customer) pricingContext.customer = { groups: [{ id: "cusgroup_none" }] }
+
   const build = async (): Promise<any[]> => {
     const [{ data: products }, tree] = await Promise.all([query.graph(indexView ? {
       entity: "product",

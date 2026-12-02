@@ -132,7 +132,10 @@ export async function loadEmailProducts(
   if (!productIds.length) return out
   const query = scope.resolve(ContainerRegistrationKeys.QUERY)
   const pricingContext: Record<string, any> = { currency_code: "usd" }
-  if (groupIds.length) pricingContext.customer = { groups: groupIds.map((id) => ({ id })) }
+  /* No groups still needs a customer: without one Medusa treats every
+   * price list's group rule as met and picks the cheapest (Owner Stores).
+   * A group id no list names gives Default prices. See /store/mbs/products. */
+  pricingContext.customer = { groups: (groupIds.length ? groupIds : ["cusgroup_none"]).map((id) => ({ id })) }
   const [{ data }, tree] = await Promise.all([
     query.graph({
       entity: "product",
