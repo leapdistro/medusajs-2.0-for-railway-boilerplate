@@ -214,7 +214,11 @@ class MinioFileProviderService extends AbstractFileProviderService {
         content = file.content
       } else if (typeof file.content === 'string') {
         // If it's a base64 string, decode it
-        if (file.content.match(/^[A-Za-z0-9+/]+=*$/)) {
+        /* Medusa's upload route sends base64. A negated class scans the
+         * string once; the old /^[A-Za-z0-9+/]+=*$/ overflowed V8's regex
+         * stack on a ~5MB string ("Maximum call stack size exceeded",
+         * a 3.7MB PNG, 2026-12-02). */
+        if (!/[^A-Za-z0-9+/=]/.test(file.content)) {
           content = Buffer.from(file.content, 'base64')
         } else {
           content = Buffer.from(file.content, 'binary')

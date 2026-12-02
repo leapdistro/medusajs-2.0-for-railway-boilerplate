@@ -56,6 +56,17 @@ async function compressUploadsMiddleware(
       const compressed = hasAlpha
         ? await resized.png({ compressionLevel: 9 }).toBuffer()
         : await resized.jpeg({ quality: 85, mozjpeg: true }).toBuffer()
+      /* A see-through PNG that needed no resize can come out bigger
+       * (an optimised 2.6MB PNG became 3.7MB, 2026-12-02): keep the
+       * original then. */
+      if (hasAlpha && file.mimetype === "image/png" && compressed.length >= original) {
+        const { width = 0, height = 0 } = await sharp(file.buffer).metadata()
+        if (width <= 2000 && height <= 2000) {
+          // eslint-disable-next-line no-console
+          console.info(`[uploads-compress] ${file.originalname}: ${(original / 1024).toFixed(0)}KB kept (re-encoding made it bigger)`)
+          return
+        }
+      }
       const ext = hasAlpha ? "png" : "jpg"
       file.buffer = compressed
       file.mimetype = hasAlpha ? "image/png" : "image/jpeg"
