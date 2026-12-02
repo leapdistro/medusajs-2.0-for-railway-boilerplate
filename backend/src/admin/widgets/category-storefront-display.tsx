@@ -79,6 +79,10 @@ const LABELS: Record<string, string> = {
   seoTitle: "Google title",
   productMeta: "Product card line",
   potencyUnit: "Potency unit",
+  productNoun: "Product noun",
+  railSameSub: "Same-line section subtitle",
+  railLevelUpSub: "Level-up section subtitle",
+  railExpandSub: "Other-categories section subtitle",
   homeShopAllHref: "Shop All link",
 }
 const OTHER_LABELS: Record<string, string> = {
@@ -549,6 +553,10 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
             <Text size="xsmall" className="text-ui-fg-subtle">Picks the figure shown on products, the cannabinoid filter and the label figures. D9: a product with no D9 figure shows its CBD, else its CBG.</Text>
           </div>
           {text("potencyUnit", { placeholder: "%", hint: "Unit of the cannabinoid figures on products, e.g. mg (per gummy). Blank: %." })}
+          {text("productNoun", { placeholder: (top?.name ?? data.name).toLowerCase(), hint: "What one of these products is called, plural: strains, gummies, pre-rolls. Product pages title their sections with it (\"More Rainbow gummies\")." })}
+          {text("railSameSub", { hint: "Line under \"More …\" on product pages. Blank: no line." })}
+          {text("railLevelUpSub", { hint: "Line under \"Add more tiers\" (tiered products only). Blank: no line." })}
+          {text("railExpandSub", { hint: "Line under \"Expand your categories\". Blank: no line." })}
           <div className="flex flex-col gap-1">
             <Label size="small">Shelf labels</Label>
             <Select value={state.labels} onValueChange={(v) => setState((s) => ({ ...s, labels: v as Labels }))}>

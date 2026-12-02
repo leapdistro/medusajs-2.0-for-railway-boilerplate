@@ -132,7 +132,8 @@ export const GET = async (req: MedusaRequest, res: MedusaResponse) => {
     const [{ data: products }, tree] = await Promise.all([query.graph(indexView ? {
       entity: "product",
       fields: [
-        "id", "title", "handle", "status", "created_at",
+        /* thumbnail: product-page rails put products with a photo first. */
+        "id", "title", "handle", "status", "created_at", "thumbnail",
         "variants.id", "variants.manage_inventory",
         "variants.inventory_items.required_quantity", "variants.inventory_items.inventory_item_id",
         "variants.inventory_items.inventory.location_levels.stocked_quantity",
