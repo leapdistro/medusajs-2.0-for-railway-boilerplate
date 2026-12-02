@@ -100,6 +100,7 @@ export const GET = async (req: MedusaRequest, res: MedusaResponse) => {
   const customerId = (req as unknown as { auth_context?: { actor_id?: string } }).auth_context?.actor_id
   const pricingContext: Record<string, any> = { currency_code: "usd" }
   let groupIds: string[] = []
+  let approved = false
   if (customerId && !indexView) {
     try {
       const customerService: any = req.scope.resolve(Modules.CUSTOMER)
@@ -110,6 +111,7 @@ export const GET = async (req: MedusaRequest, res: MedusaResponse) => {
       groupIds = ((customer?.groups ?? []) as Array<{ id?: string }>)
         .map((g) => g?.id)
         .filter((id): id is string => Boolean(id))
+      approved = ((customer?.groups ?? []) as Array<{ name?: string | null }>).some((g) => g?.name === "approved")
       if (groupIds.length > 0) {
         pricingContext.customer = { groups: groupIds.map((id) => ({ id })) }
       }
@@ -202,6 +204,18 @@ export const GET = async (req: MedusaRequest, res: MedusaResponse) => {
       delete p.metadata
       p.brand = storeBrand(p.collection)
       delete p.collection
+      /* Prices only for approved buyers (owner, 2026-12-02: "if users are
+       * not signed in, they should see blurred prices"). The storefront
+       * already shows "Apply for Pricing" to everyone else; now the
+       * figures don't reach their page data either. The cache key follows
+       * the group set, and approval is a group, so a stripped list is only
+       * ever served to callers who aren't approved. */
+      if (!approved) {
+        for (const v of (p.variants ?? []) as any[]) {
+          delete v.calculated_price
+          delete v.price_set
+        }
+      }
     }
     return products as any[]
   }
