@@ -89,7 +89,7 @@ const LABELS: Record<string, string> = {
   homeShopAllHref: "Shop All link",
 }
 const OTHER_LABELS: Record<string, string> = {
-  accent: "Colour", comingSoon: "Coming soon", cannabinoid: "Cannabinoid", badge: "Card badge", labels: "Shelf labels", productFields: "Extra product fields",
+  accent: "Colour", comingSoon: "Coming soon", ownPage: "Own page", cannabinoid: "Cannabinoid", badge: "Card badge", labels: "Shelf labels", productFields: "Extra product fields",
 }
 const TEXT_KEYS = Object.keys(LABELS)
 const NUMBER_KEYS = new Set(["homeOrder", "sortOrder"])
@@ -108,7 +108,7 @@ type Labels = "inherit" | "yes" | "no"
  * ("Gummy", "Retail packaging"); `value` is the same for every product
  * below (pouch size), a product's own value still wins (owner, 2026-12-02). */
 type ProductField = { key: string; label: string; unit?: string; group?: string; value?: string; /** added since the last save: key follows the name */ fresh?: boolean }
-type State = { form: Form; comingSoon: boolean; labels: Labels; fields: ProductField[] }
+type State = { form: Form; comingSoon: boolean; ownPage: boolean; labels: Labels; fields: ProductField[] }
 type Cat = {
   id: string; name: string; handle: string; parent_category_id: string | null
   metadata: Record<string, unknown> | null; rank?: number | null; is_active?: boolean; is_internal?: boolean
@@ -142,6 +142,7 @@ function stateFrom(meta: Record<string, unknown> | null | undefined): State {
   return {
     form,
     comingSoon: m.comingSoon === true,
+    ownPage: m.ownPage !== false,
     labels: m.labels === true ? "yes" : m.labels === false ? "no" : "inherit",
     fields: readFields(m.productFields),
   }
@@ -161,6 +162,10 @@ function applyState(base: Record<string, unknown>, s: State): Record<string, unk
   else metadata.accent = s.form.accent
   if (s.comingSoon) metadata.comingSoon = true
   else delete metadata.comingSoon
+  /* Own page off (owner, 2026-12-02: Rainbow): its address redirects to
+   * the parent page; menus, tiles and breadcrumbs skip it. */
+  if (s.ownPage) delete metadata.ownPage
+  else metadata.ownPage = false
   if (s.form.cannabinoid === NONE) delete metadata.cannabinoid
   else metadata.cannabinoid = s.form.cannabinoid
   if (s.form.badge === NONE) delete metadata.badge
@@ -481,6 +486,15 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
         <div className="flex items-center gap-2">
           <Checkbox id="sf-coming-soon" checked={state.comingSoon} onCheckedChange={(v) => setState((s) => ({ ...s, comingSoon: v === true }))} />
           <Label size="small" htmlFor="sf-coming-soon">Coming soon (tile dimmed, can't be opened)</Label>
+        </div>
+      )}
+      {parent && (
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center gap-2">
+            <Checkbox id="sf-own-page" checked={state.ownPage} onCheckedChange={(v) => setState((s) => ({ ...s, ownPage: v === true }))} />
+            <Label size="small" htmlFor="sf-own-page">Own page</Label>
+          </div>
+          <Text size="xsmall" className="text-ui-fg-subtle">Off: {data.name} has no page of its own. Its address sends visitors to {parent.name}'s page (a permanent redirect), and menus, tiles and breadcrumbs skip it. Its products, receiving and prices don't change. Turn it back on when you want the page again.</Text>
         </div>
       )}
     </div>
