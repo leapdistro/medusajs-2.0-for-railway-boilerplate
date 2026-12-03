@@ -158,6 +158,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
       key: profile.key,
       displayName: profile.displayName,
       invoiceUpload: !!profile.invoiceUpload,
+      ownProducts: !!profile.ownProducts,
       subcategories: resolved.profile.subcategories.map((s: any) => ({ id: s.id, name: s.medusaName, label: s.label })),
       ownerMarkupKey: ownerKey,
       ownerMarkup: Number.isFinite(Number(ownerMarkup)) && ownerMarkup !== null ? Number(ownerMarkup) : null,

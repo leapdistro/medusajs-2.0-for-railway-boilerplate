@@ -34,6 +34,7 @@ type Fields = {
   brand?: boolean
 }
 type Profile = {
+  ownProducts?: boolean
   key: string
   displayName: string
   categoryId?: string
@@ -664,6 +665,10 @@ const ProfileEditor = ({
           <Text size="xsmall" className="text-ui-fg-subtle">
             Every buyer pays the box or case price you set. Owner Stores pay cost + markup a box.
           </Text>
+          <div className="flex items-center gap-2">
+            <Switch checked={!!p.ownProducts} onCheckedChange={(on) => onChange({ ownProducts: on })} />
+            <Label size="xsmall">Our own products (no brand): Receive stock hides the Brand box and never makes these a third-party brand</Label>
+          </div>
           {p.priceTables?.owner && (
             <div className="flex flex-wrap items-center gap-2">
               <Label size="xsmall">Owner Stores pay cost + $</Label>

@@ -421,6 +421,7 @@ export function normalizeProfile(p: any): { profile: ReceivingProfile | null; er
     ...(shippingRatesKey ? { shippingRatesKey } : {}),
     ...(primaryCannabinoid ? { primaryCannabinoid: primaryCannabinoid as PrimaryCannabinoid } : {}),
     ...(typeof p?.invoiceUpload === "boolean" ? { invoiceUpload: p.invoiceUpload } : {}),
+    ...(p?.ownProducts === true ? { ownProducts: true } : {}),
     /* Kept when sent, even empty, like priceTables. */
     ...(Array.isArray(p?.otherCannabinoids) ? { otherCannabinoids } : {}),
   }

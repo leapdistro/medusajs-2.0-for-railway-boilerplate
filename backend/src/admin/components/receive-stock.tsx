@@ -51,6 +51,8 @@ type Catalog = {
     key: string
     displayName: string
     invoiceUpload: boolean
+    /** Our own products: no Brand box, never a brand. */
+    ownProducts?: boolean
     subcategories: Array<{ id: string; name: string; label: string }>
     ownerMarkupKey: string | null
     ownerMarkup: number | null
@@ -634,7 +636,7 @@ export const ReceiveStock = ({ profileKey }: { profileKey: string }) => {
     }),
     products: lines.filter((l): l is NewLine => l.kind === "new").map((l) => ({
       title: l.title.trim(),
-      brand: l.brand.trim() || null,
+      brand: catalog?.profile.ownProducts ? null : l.brand.trim() || null,
       categoryId: l.categoryId,
       description: l.description.trim() || null,
       unitCount: num(l.unitCount),
@@ -1233,11 +1235,13 @@ const NewRows = ({ line, catalog, factor, subcats, lookAlike, onPatch, onPatchIt
                 <Text size="xsmall" weight="plus">Product name</Text>
                 <Input size="small" value={line.title} onChange={(e) => onPatch({ title: e.target.value, notDuplicate: false })} style={read(line.read.includes("title"))} />
               </div>
+              {!catalog.profile.ownProducts && (
               <div className="flex flex-col gap-1">
                 <Text size="xsmall" weight="plus">Brand</Text>
                 <Input size="small" list="receive-stock-brands" value={line.brand} onChange={(e) => onPatch({ brand: e.target.value })} style={read(line.read.includes("brand"))} />
                 {line.brand.trim() && !catalog.brands.some((b) => norm(b) === norm(line.brand)) && <div style={hint}>New brand: it gets a page once saved.</div>}
               </div>
+              )}
               <div className="flex flex-col gap-1">
                 <Text size="xsmall" weight="plus">Sub-category</Text>
                 <select value={line.categoryId} onChange={(e) => onPatch({ categoryId: e.target.value })}

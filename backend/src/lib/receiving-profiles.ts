@@ -172,6 +172,11 @@ export type ReceivingProfile = {
   /** Cannabinoids recorded next to the main one, one column each, in
    *  this order. Required ones block saving a row until filled. */
   otherCannabinoids?: OtherCannabinoid[]
+  /** Our own products on the Receive stock screen (owner, 2026-12-02:
+   *  Rainbow gummies). The Brand box is hidden and no brand (collection)
+   *  is ever created or set, so our products never become a "third-party
+   *  brand". Only meaningful with fields.brand (Receive stock). */
+  ownProducts?: boolean
   /** Received by uploading the supplier's invoice on the main Receiving
    *  page. The invoice reader reads quantities and prices in
    *  `inputUnitLabel`. Off: the category isn't offered there. */

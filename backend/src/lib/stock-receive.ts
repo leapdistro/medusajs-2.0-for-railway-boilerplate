@@ -409,7 +409,8 @@ export async function createProduct(
   const fail = (error: string) => results.map((r) => ({ ...r, error }))
 
   let brandId: string | null = null
-  if (clean(p.brand)) {
+  /* Our own products (category "Our own products") never get a brand. */
+  if (clean(p.brand) && !ctx.profile.ownProducts) {
     try {
       brandId = await brandCollectionId(container, ctx, clean(p.brand))
     } catch (e: any) {
