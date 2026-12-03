@@ -89,7 +89,7 @@ const LABELS: Record<string, string> = {
   homeShopAllHref: "Shop All link",
 }
 const OTHER_LABELS: Record<string, string> = {
-  accent: "Colour", comingSoon: "Coming soon", ownPage: "Own page", cannabinoid: "Cannabinoid", badge: "Card badge", labels: "Shelf labels", productFields: "Extra product fields",
+  accent: "Colour", comingSoon: "Coming soon", ownPage: "Own page", cannabinoid: "Cannabinoid", badge: "Card badge", marginUnit: "Margin calculator", labels: "Shelf labels", productFields: "Extra product fields",
 }
 const TEXT_KEYS = Object.keys(LABELS)
 const NUMBER_KEYS = new Set(["homeOrder", "sortOrder"])
@@ -99,7 +99,7 @@ const PICTURE_KEYS = new Set(["tileImage", "banner", "bannerPhone", "collectionI
  * are dropped on the next save. */
 const OLD_BANNER: [string, string][] = [["banner", "homeBanner"], ["bannerPhone", "homeBannerPhone"], ["bannerHref", "homeBannerHref"], ["bannerAlt", "homeBannerAlt"]]
 
-type Form = Record<string, string> & { accent: string; cannabinoid: string; badge: string }
+type Form = Record<string, string> & { accent: string; cannabinoid: string; badge: string; marginUnit: string }
 type Labels = "inherit" | "yes" | "no"
 /* Extra product fields this category adds (e.g. "mg per piece" for
  * edibles). Products below fill them in on their own page; the key is
@@ -134,6 +134,7 @@ function stateFrom(meta: Record<string, unknown> | null | undefined): State {
     accent: typeof m.accent === "string" && m.accent ? m.accent : NONE,
     cannabinoid: typeof m.cannabinoid === "string" && m.cannabinoid ? m.cannabinoid : NONE,
     badge: m.badge === "thc" ? "thc" : NONE,
+    marginUnit: m.marginUnit === "piece" ? "piece" : NONE,
   }
   for (const k of TEXT_KEYS) form[k] = m[k] == null ? "" : String(m[k])
   if (!form.banner && typeof m.homeBanner === "string" && m.homeBanner) {
@@ -170,6 +171,8 @@ function applyState(base: Record<string, unknown>, s: State): Record<string, unk
   else metadata.cannabinoid = s.form.cannabinoid
   if (s.form.badge === NONE) delete metadata.badge
   else metadata.badge = s.form.badge
+  if (s.form.marginUnit === NONE) delete metadata.marginUnit
+  else metadata.marginUnit = s.form.marginUnit
   if (s.labels === "inherit") delete metadata.labels
   else metadata.labels = s.labels === "yes"
   const clean = s.fields.map((f) => ({
@@ -596,6 +599,17 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
               </Select.Content>
             </Select>
             <Text size="xsmall" className="text-ui-fg-subtle">The label on each product's photo. THC / Non-THC: a D9 figure reads THC, "ND" reads Non-THC; a product with no D9 figure keeps the category name. Tiers always show their tier.</Text>
+          </div>
+          <div className="flex flex-col gap-1">
+            <Label size="small">Margin calculator</Label>
+            <Select value={state.form.marginUnit} onValueChange={(v) => set("marginUnit", v)}>
+              <Select.Trigger><Select.Value /></Select.Trigger>
+              <Select.Content>
+                <Select.Item value={NONE}>Per stock unit (box, QP…) (default)</Select.Item>
+                <Select.Item value="piece">Per piece sold to shoppers (pouch)</Select.Item>
+              </Select.Content>
+            </Select>
+            <Text size="xsmall" className="text-ui-fg-subtle">Per piece: the product page's "My retail" calculator works per piece (box price ÷ pieces per box, from Receive stock), and shows "≈ $1.33 a pouch" under the price. Ordering stays per box.</Text>
           </div>
           {text("potencyUnit", { placeholder: "%", hint: "Unit of the cannabinoid figures on products, e.g. mg (per gummy). Blank: %." })}
           {text("productNoun", { placeholder: (top?.name ?? data.name).toLowerCase(), hint: "What one of these products is called, plural: strains, gummies, pre-rolls. Product pages title their sections with it (\"More Rainbow gummies\")." })}
