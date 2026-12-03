@@ -89,7 +89,7 @@ const LABELS: Record<string, string> = {
   homeShopAllHref: "Shop All link",
 }
 const OTHER_LABELS: Record<string, string> = {
-  accent: "Colour", comingSoon: "Coming soon", cannabinoid: "Cannabinoid", labels: "Shelf labels", productFields: "Extra product fields",
+  accent: "Colour", comingSoon: "Coming soon", cannabinoid: "Cannabinoid", badge: "Card badge", labels: "Shelf labels", productFields: "Extra product fields",
 }
 const TEXT_KEYS = Object.keys(LABELS)
 const NUMBER_KEYS = new Set(["homeOrder", "sortOrder"])
@@ -99,7 +99,7 @@ const PICTURE_KEYS = new Set(["tileImage", "banner", "bannerPhone", "collectionI
  * are dropped on the next save. */
 const OLD_BANNER: [string, string][] = [["banner", "homeBanner"], ["bannerPhone", "homeBannerPhone"], ["bannerHref", "homeBannerHref"], ["bannerAlt", "homeBannerAlt"]]
 
-type Form = Record<string, string> & { accent: string; cannabinoid: string }
+type Form = Record<string, string> & { accent: string; cannabinoid: string; badge: string }
 type Labels = "inherit" | "yes" | "no"
 /* Extra product fields this category adds (e.g. "mg per piece" for
  * edibles). Products below fill them in on their own page; the key is
@@ -133,6 +133,7 @@ function stateFrom(meta: Record<string, unknown> | null | undefined): State {
   const form: Form = {
     accent: typeof m.accent === "string" && m.accent ? m.accent : NONE,
     cannabinoid: typeof m.cannabinoid === "string" && m.cannabinoid ? m.cannabinoid : NONE,
+    badge: m.badge === "thc" ? "thc" : NONE,
   }
   for (const k of TEXT_KEYS) form[k] = m[k] == null ? "" : String(m[k])
   if (!form.banner && typeof m.homeBanner === "string" && m.homeBanner) {
@@ -162,6 +163,8 @@ function applyState(base: Record<string, unknown>, s: State): Record<string, unk
   else delete metadata.comingSoon
   if (s.form.cannabinoid === NONE) delete metadata.cannabinoid
   else metadata.cannabinoid = s.form.cannabinoid
+  if (s.form.badge === NONE) delete metadata.badge
+  else metadata.badge = s.form.badge
   if (s.labels === "inherit") delete metadata.labels
   else metadata.labels = s.labels === "yes"
   const clean = s.fields.map((f) => ({
@@ -568,6 +571,17 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
               </Select.Content>
             </Select>
             <Text size="xsmall" className="text-ui-fg-subtle">Picks the figure shown on products, the cannabinoid filter and the label figures. D9: a product with no D9 figure shows its CBD, else its CBG.</Text>
+          </div>
+          <div className="flex flex-col gap-1">
+            <Label size="small">Card badge</Label>
+            <Select value={state.form.badge} onValueChange={(v) => set("badge", v)}>
+              <Select.Trigger><Select.Value /></Select.Trigger>
+              <Select.Content>
+                <Select.Item value={NONE}>Category name (default)</Select.Item>
+                <Select.Item value="thc">THC / Non-THC, from each product's D9 figure</Select.Item>
+              </Select.Content>
+            </Select>
+            <Text size="xsmall" className="text-ui-fg-subtle">The label on each product's photo. THC / Non-THC: a D9 figure reads THC, "ND" reads Non-THC; a product with no D9 figure keeps the category name. Tiers always show their tier.</Text>
           </div>
           {text("potencyUnit", { placeholder: "%", hint: "Unit of the cannabinoid figures on products, e.g. mg (per gummy). Blank: %." })}
           {text("productNoun", { placeholder: (top?.name ?? data.name).toLowerCase(), hint: "What one of these products is called, plural: strains, gummies, pre-rolls. Product pages title their sections with it (\"More Rainbow gummies\")." })}
