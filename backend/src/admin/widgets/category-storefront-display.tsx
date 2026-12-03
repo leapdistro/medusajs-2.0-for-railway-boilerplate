@@ -83,6 +83,8 @@ const LABELS: Record<string, string> = {
   railSameSub: "Same-line section subtitle",
   railLevelUpSub: "Level-up section subtitle",
   railExpandSub: "Other-categories section subtitle",
+  detailFocus: "Close-up of the main photo",
+  detailNote: "Close-up note",
   homeShopAllHref: "Shop All link",
 }
 const OTHER_LABELS: Record<string, string> = {
@@ -570,6 +572,8 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
           {text("railSameSub", { hint: "Line under \"More …\" on product pages. Blank: no line." })}
           {text("railLevelUpSub", { hint: "Line under \"Add more tiers\" (tiered products only). Blank: no line." })}
           {text("railExpandSub", { hint: "Line under \"Expand your categories\". Blank: no line." })}
+          {text("detailFocus", { placeholder: "70% 100% 2.2", hint: "Product pages with a formula show a close-up beside \"What's inside\", zoomed into the main photo: across %, down %, zoom (e.g. 70% 100% 2.2 = bottom-right, 2.2×). Blank: no close-up." })}
+          {text("detailNote", { placeholder: "Grand size. | 11 g per gummy", hint: "Note card on the close-up: title | small line. Blank: no note." })}
           <div className="flex flex-col gap-1">
             <Label size="small">Shelf labels</Label>
             <Select value={state.labels} onValueChange={(v) => setState((s) => ({ ...s, labels: v as Labels }))}>
