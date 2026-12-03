@@ -18,9 +18,80 @@ import { useEffect, useState } from "react"
  *    that value as the placeholder; typing here overrides it for this
  *    product. Values live in product.metadata.custom_fields.
  *
+ * 3. Display box photo (owner, 2026-12-03): a photo of the retail display
+ *    box, saved on product.metadata.size_photo; the product page shows it
+ *    beside the specifications in place of the box drawing, with the
+ *    W / H / D lines. Best: the angled box with its background removed
+ *    (Preview → Remove Background, front on the right, one side on the
+ *    left). This panel trims the see-through margin before uploading and
+ *    finds the box's corners from its outline (`findBoxMarks`), saved as
+ *    metadata.size_photo_marks; the lines then follow the real edges. A
+ *    photo with no see-through background gets no marks and must be a
+ *    straight-on photo cropped to the box (lines around its frame).
+ *
  * Medusa replaces product metadata wholesale on update, so the save
- * re-reads it and changes only custom_fields and formula.
+ * re-reads it and changes only custom_fields, formula and size_photo.
  */
+
+type Marks = { aspect: number; tr: [number, number]; br: [number, number]; bottom: [number, number]; bl: [number, number] }
+
+/* A background-removed photo: trims the see-through margin and finds the
+ * box's silhouette corners (extremes of the opaque pixels: front top-right,
+ * front bottom-right, the lowest point = front bottom-left, side
+ * bottom-left), as fractions of the trimmed photo. Same method as the
+ * script that set up the gummies. No see-through pixels → null. */
+async function findBoxMarks(file: File): Promise<{ file: File; marks: Marks } | null> {
+  if (file.type !== "image/png" && file.type !== "image/webp") return null
+  const bmp = await createImageBitmap(file)
+  const W = bmp.width, H = bmp.height
+  const canvas = document.createElement("canvas")
+  canvas.width = W; canvas.height = H
+  const ctx = canvas.getContext("2d", { willReadFrequently: true })
+  if (!ctx) return null
+  ctx.drawImage(bmp, 0, 0)
+  const px = ctx.getImageData(0, 0, W, H).data
+  let clear = 0
+  for (let i = 3; i < px.length; i += 4 * 97) if (px[i] < 16) clear++
+  if (clear < (W * H) / 97 / 50) return null              // under ~2% see-through: a plain photo
+  const dirs: Record<"tr" | "br" | "bottom" | "bl", [number, number]> = { tr: [1, -0.35], br: [1, 0.35], bottom: [0, 1], bl: [-1, 0.35] }
+  const best = Object.fromEntries(Object.keys(dirs).map((k) => [k, { s: -Infinity, x: 0, y: 0 }])) as Record<keyof typeof dirs, { s: number; x: number; y: number }>
+  let minX = W, minY = H, maxX = -1, maxY = -1
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      if (px[(y * W + x) * 4 + 3] < 128) continue
+      if (x < minX) minX = x
+      if (x > maxX) maxX = x
+      if (y < minY) minY = y
+      if (y > maxY) maxY = y
+      for (const k of Object.keys(dirs) as (keyof typeof dirs)[]) {
+        const s = x * dirs[k][0] + y * dirs[k][1]
+        if (s > best[k].s) best[k] = { s, x, y }
+      }
+    }
+  }
+  if (maxX < 0) return null
+  const cw = maxX - minX + 1, ch = maxY - minY + 1
+  const out = document.createElement("canvas")
+  out.width = cw; out.height = ch
+  out.getContext("2d")!.drawImage(canvas, minX, minY, cw, ch, 0, 0, cw, ch)
+  const blob: Blob | null = await new Promise((r) => out.toBlob(r, "image/png"))
+  if (!blob) return null
+  const f = (k: keyof typeof dirs): [number, number] => [+((best[k].x - minX) / cw).toFixed(4), +((best[k].y - minY) / ch).toFixed(4)]
+  return {
+    file: new File([blob], file.name.replace(/\.[a-z]+$/i, "") + "-box.png", { type: "image/png" }),
+    marks: { aspect: +(cw / ch).toFixed(4), tr: f("tr"), br: f("br"), bottom: f("bottom"), bl: f("bl") },
+  }
+}
+
+async function uploadImage(file: File): Promise<string> {
+  const fd = new FormData()
+  fd.append("files", file, file.name.replace(/[^A-Za-z0-9._-]+/g, "-") || "photo.jpg")
+  const res = await fetch("/admin/uploads", { method: "POST", credentials: "include", body: fd })
+  const json = await res.json().catch(() => ({}))
+  const url = json?.files?.[0]?.url
+  if (!res.ok || !url) throw new Error(json?.message ?? `Upload failed (${res.status})`)
+  return url
+}
 
 type ProductField = { key: string; label: string; unit?: string; group?: string; value?: string }
 type Cat = { id: string; parent_category_id: string | null; metadata: Record<string, unknown> | null }
@@ -57,6 +128,9 @@ const ProductCategoryFieldsWidget = ({ data }: DetailWidgetProps<AdminProduct>) 
   const [fields, setFields] = useState<ProductField[] | null>(null)
   const [values, setValues] = useState<Record<string, string>>({})
   const [formula, setFormula] = useState<FormulaRow[]>([])
+  const [sizePhoto, setSizePhoto] = useState("")
+  const [marks, setMarks] = useState<Marks | null>(null)
+  const [uploading, setUploading] = useState(false)
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
@@ -72,12 +146,35 @@ const ProductCategoryFieldsWidget = ({ data }: DetailWidgetProps<AdminProduct>) 
         const saved = (p.product?.metadata?.custom_fields ?? {}) as Record<string, unknown>
         setValues(Object.fromEntries(Object.entries(saved).map(([k, v]) => [k, v == null ? "" : String(v)])))
         setFormula(readFormula(p.product?.metadata?.formula))
+        const photo = p.product?.metadata?.size_photo
+        setSizePhoto(typeof photo === "string" ? photo : "")
+        const m = p.product?.metadata?.size_photo_marks
+        setMarks(m && typeof m === "object" ? (m as Marks) : null)
       })
       .catch(() => { if (!off) setFields([]) })
     return () => { off = true }
   }, [data.id])
 
   if (!fields) return null
+
+  const upload = async (file: File | undefined) => {
+    if (!file) return
+    setUploading(true)
+    try {
+      const cut = await findBoxMarks(file).catch(() => null)
+      setSizePhoto(await uploadImage(cut?.file ?? file))
+      setMarks(cut?.marks ?? null)
+      toast.info("Photo uploaded", {
+        description: cut
+          ? "Box corners found (blue dots). Save to show it on the product page."
+          : "No see-through background, so the size lines go around the photo's frame. Save to show it.",
+      })
+    } catch (e: any) {
+      toast.error("Couldn't upload", { description: e?.message ?? "Network error" })
+    } finally {
+      setUploading(false)
+    }
+  }
 
   const setRow = (i: number, patch: Partial<FormulaRow>) =>
     setFormula((rows) => rows.map((r, j) => (j === i ? { ...r, ...patch } : r)))
@@ -103,6 +200,10 @@ const ProductCategoryFieldsWidget = ({ data }: DetailWidgetProps<AdminProduct>) 
         .filter((r) => r.name)
       if (rows.length) metadata.formula = rows
       else delete metadata.formula
+      if (sizePhoto.trim()) metadata.size_photo = sizePhoto.trim()
+      else delete metadata.size_photo
+      if (sizePhoto.trim() && marks) metadata.size_photo_marks = marks
+      else delete metadata.size_photo_marks
       const res = await fetch(`/admin/products/${data.id}`, {
         method: "POST",
         credentials: "include",
@@ -133,7 +234,7 @@ const ProductCategoryFieldsWidget = ({ data }: DetailWidgetProps<AdminProduct>) 
       <div className="flex items-center justify-between px-6 py-4">
         <div>
           <Heading level="h2">Product details</Heading>
-          <Text size="small" className="text-ui-fg-subtle">Formula and specifications shown on the product page.</Text>
+          <Text size="small" className="text-ui-fg-subtle">Formula, specifications and display box photo shown on the product page.</Text>
         </div>
         <Button size="small" variant="secondary" disabled={saving} onClick={save}>{saving ? "Saving…" : "Save"}</Button>
       </div>
@@ -153,6 +254,42 @@ const ProductCategoryFieldsWidget = ({ data }: DetailWidgetProps<AdminProduct>) 
         ))}
         <div>
           <Button size="small" variant="secondary" onClick={() => setFormula((rows) => [...rows, { name: "", amount: "", unit: "mg" }])}>Add ingredient</Button>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-3 px-6 py-4">
+        <div>
+          <Text size="small" weight="plus">Display box photo</Text>
+          <Text size="xsmall" className="text-ui-fg-subtle">Photograph the box at an angle (front on the right, one side on the left), remove the background (Preview → Tools → Remove Background, then export as PNG) and upload it here: the margin is trimmed and the corners are found for you (blue dots), so the W / H / D lines follow the box's edges. A photo with a background must be straight-on and cropped to the box. Blank: the category's photo, else the drawing.</Text>
+        </div>
+        <div className="flex items-center gap-3">
+          {sizePhoto ? (
+            <div style={{ position: "relative", width: 96, height: 128, flex: "none", borderRadius: 6, border: "1px solid var(--border-base, #e5e7eb)", background: "#DCE8D7" }}>
+              <img src={sizePhoto} alt="" style={{ position: "absolute", inset: 4, width: 86, height: 118, objectFit: "contain" }} />
+              {marks ? (() => {
+                /* The dots over the contained photo: same fit as objectFit contain. */
+                const bw = 86, bh = 118
+                const w = Math.min(bw, bh * marks.aspect), h = w / marks.aspect
+                const ox = 4 + (bw - w) / 2, oy = 4 + (bh - h) / 2
+                return (["tr", "br", "bottom", "bl"] as const).map((k) => (
+                  <span key={k} title={k} style={{ position: "absolute", left: ox + marks[k][0] * w - 3, top: oy + marks[k][1] * h - 3, width: 6, height: 6, borderRadius: 3, background: "#0EA5E9", boxShadow: "0 0 0 1px #fff" }} />
+                ))
+              })() : null}
+            </div>
+          ) : (
+            <div className="rounded-md border border-dashed border-ui-border-strong" style={{ width: 64, height: 96, display: "flex", alignItems: "center", justifyContent: "center", flex: "none" }}>
+              <Text size="xsmall" className="text-ui-fg-muted">None</Text>
+            </div>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="small" variant="secondary" asChild disabled={uploading}>
+              <label style={{ cursor: "pointer" }}>
+                {uploading ? "Uploading…" : sizePhoto ? "Replace" : "Upload"}
+                <input type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => { upload(e.target.files?.[0]); e.currentTarget.value = "" }} />
+              </label>
+            </Button>
+            {sizePhoto ? <Button size="small" variant="transparent" onClick={() => { setSizePhoto(""); setMarks(null) }}>Remove</Button> : null}
+          </div>
         </div>
       </div>
 

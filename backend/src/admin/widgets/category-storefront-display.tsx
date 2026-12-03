@@ -75,6 +75,7 @@ const LABELS: Record<string, string> = {
   bannerHref: "Banner link",
   bannerAlt: "Banner description",
   collectionImage: "Collection picture",
+  sizePhoto: "Display box photo",
   sortOrder: "Sort order",
   filterLabel: "Filter name",
   seoTitle: "Google title",
@@ -93,7 +94,7 @@ const OTHER_LABELS: Record<string, string> = {
 }
 const TEXT_KEYS = Object.keys(LABELS)
 const NUMBER_KEYS = new Set(["homeOrder", "sortOrder"])
-const PICTURE_KEYS = new Set(["tileImage", "banner", "bannerPhone", "collectionImage"])
+const PICTURE_KEYS = new Set(["tileImage", "banner", "bannerPhone", "collectionImage", "sizePhoto"])
 /* The banner used to sit in the home section under homeBanner* (2026-11-29).
  * It's read into banner* when the category has none yet, and the old keys
  * are dropped on the next save. */
@@ -538,6 +539,7 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
       {state.form.banner ? text("bannerHref", { hint: "Where a click on the banner goes, e.g. /brands/rainbow. Blank: the banner isn't a link." }) : null}
       {state.form.banner ? text("bannerAlt", { placeholder: data.name, hint: "What the banner shows, for screen readers and Google." }) : null}
       {picture("collectionImage", `Optional: the picture under "Seven … One ${data.name}." at the bottom of its product pages (owner, 2026-12-02). Blank: the page banner above, or the parent category's. Shown whole.`)}
+      {picture("sizePhoto", `Optional: a straight-on photo of the retail display box, cropped to the box edges, for ${data.name}'s product pages. It replaces the box drawing beside Product specifications, with the W / H / D lines around it. A product's own photo (product page → Product details) wins. Blank: the drawing.`)}
     </div>
   )
 

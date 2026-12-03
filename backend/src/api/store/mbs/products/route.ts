@@ -208,6 +208,15 @@ export const GET = async (req: MedusaRequest, res: MedusaResponse) => {
           .filter((r) => r && typeof r.name === "string" && r.name.trim())
           .map((r) => ({ name: String(r.name), amount: r.amount == null ? "" : String(r.amount), unit: r.unit == null ? "" : String(r.unit) }))
         : []
+      /* Photo of the retail display box (admin "Product details" → Display
+       * box photo, owner 2026-12-03); replaces the size drawing. */
+      p.size_photo = typeof p.metadata?.size_photo === "string" && p.metadata.size_photo.trim()
+        ? p.metadata.size_photo.trim()
+        : null
+      /* Where the box's corners sit in that photo (the storefront checks the shape). */
+      p.size_photo_marks = p.size_photo && p.metadata?.size_photo_marks && typeof p.metadata.size_photo_marks === "object"
+        ? p.metadata.size_photo_marks
+        : null
       delete p.metadata
       p.brand = storeBrand(p.collection)
       delete p.collection
