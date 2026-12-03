@@ -5,7 +5,8 @@ import { model } from "@medusajs/framework/utils"
  * legacy TIER_VALUES export is gone. Storefront reads tier via
  * category.metadata.tier_key (preferred) or category handle (fallback). */
 export const STRAIN_TYPE_VALUES = ["Indica", "Sativa", "Hybrid"] as const
-export const BEST_FOR_VALUES = ["day", "evening", "night"] as const
+/* "anytime" (owner, 2026-12-02): Calm gummy's pouch says "Anytime use". */
+export const BEST_FOR_VALUES = ["day", "evening", "night", "anytime"] as const
 export const EFFECT_VALUES = [
   "Chill",
   "Energy",

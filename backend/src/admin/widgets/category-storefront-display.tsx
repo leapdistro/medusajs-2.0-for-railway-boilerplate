@@ -101,7 +101,10 @@ type Labels = "inherit" | "yes" | "no"
 /* Extra product fields this category adds (e.g. "mg per piece" for
  * edibles). Products below fill them in on their own page; the key is
  * fixed when a field is added, so renaming the label keeps values. */
-type ProductField = { key: string; label: string; unit?: string; /** added since the last save: key follows the name */ fresh?: boolean }
+/* `group` heads the product page's specification column it sits in
+ * ("Gummy", "Retail packaging"); `value` is the same for every product
+ * below (pouch size), a product's own value still wins (owner, 2026-12-02). */
+type ProductField = { key: string; label: string; unit?: string; group?: string; value?: string; /** added since the last save: key follows the name */ fresh?: boolean }
 type State = { form: Form; comingSoon: boolean; labels: Labels; fields: ProductField[] }
 type Cat = {
   id: string; name: string; handle: string; parent_category_id: string | null
@@ -112,7 +115,12 @@ function readFields(v: unknown): ProductField[] {
   if (!Array.isArray(v)) return []
   return v
     .filter((f) => f && typeof f.key === "string" && typeof f.label === "string")
-    .map((f) => ({ key: f.key, label: f.label, ...(typeof f.unit === "string" && f.unit ? { unit: f.unit } : {}) }))
+    .map((f) => ({
+      key: f.key, label: f.label,
+      ...(typeof f.unit === "string" && f.unit ? { unit: f.unit } : {}),
+      ...(typeof f.group === "string" && f.group ? { group: f.group } : {}),
+      ...(typeof f.value === "string" && f.value ? { value: f.value } : {}),
+    }))
 }
 
 const slug = (s: string) => s.toLowerCase().trim().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "")
@@ -153,7 +161,12 @@ function applyState(base: Record<string, unknown>, s: State): Record<string, unk
   else metadata.cannabinoid = s.form.cannabinoid
   if (s.labels === "inherit") delete metadata.labels
   else metadata.labels = s.labels === "yes"
-  const clean = s.fields.map((f) => ({ key: f.key, label: f.label.trim(), ...(f.unit?.trim() ? { unit: f.unit.trim() } : {}) }))
+  const clean = s.fields.map((f) => ({
+    key: f.key, label: f.label.trim(),
+    ...(f.unit?.trim() ? { unit: f.unit.trim() } : {}),
+    ...(f.group?.trim() ? { group: f.group.trim() } : {}),
+    ...(f.value?.trim() ? { value: f.value.trim() } : {}),
+  }))
   if (clean.length > 0) metadata.productFields = clean
   else delete metadata.productFields
   return metadata
@@ -571,13 +584,15 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
           <div className="flex flex-col gap-2">
             <div>
               <Label size="small">Extra product fields</Label>
-              <Text size="xsmall" className="text-ui-fg-subtle">Fields every product below gets on its page (e.g. "Per piece", unit "mg"). Filled ones show on the site as specs.</Text>
+              <Text size="xsmall" className="text-ui-fg-subtle">Fields every product below gets on its page (e.g. "Flavour", "Pouch size"), shown under Product specifications. Group: the column it sits in ("Gummy", "Retail packaging"). Same for all: a value every product below shows unless it has its own.</Text>
             </div>
             {state.fields.map((f, i) => (
-              <div key={i} className="flex items-center gap-2">
-                <Input size="small" placeholder="Field name" value={f.label}
+              <div key={i} className="flex flex-wrap items-center gap-2">
+                <Input size="small" placeholder="Field name" style={{ width: 150 }} value={f.label}
                   onChange={(e) => setField(i, f.fresh ? { label: e.target.value, key: slug(e.target.value) } : { label: e.target.value })} />
-                <Input size="small" placeholder="Unit" style={{ width: 110 }} value={f.unit ?? ""} onChange={(e) => setField(i, { unit: e.target.value })} />
+                <Input size="small" placeholder="Unit" style={{ width: 70 }} value={f.unit ?? ""} onChange={(e) => setField(i, { unit: e.target.value })} />
+                <Input size="small" placeholder="Group" style={{ width: 130 }} value={f.group ?? ""} onChange={(e) => setField(i, { group: e.target.value })} />
+                <Input size="small" placeholder="Same for all (optional)" style={{ width: 190 }} value={f.value ?? ""} onChange={(e) => setField(i, { value: e.target.value })} />
                 <Button size="small" variant="transparent" onClick={() => setState((s) => ({ ...s, fields: s.fields.filter((_, j) => j !== i) }))}>Remove</Button>
               </div>
             ))}

@@ -28,6 +28,7 @@ const BEST_FOR_OPTS = [
   { value: "day",     label: "Day" },
   { value: "evening", label: "Evening" },
   { value: "night",   label: "Night" },
+  { value: "anytime", label: "Anytime" },
 ]
 
 const POTENCY_OPTS = [

@@ -202,6 +202,12 @@ export const GET = async (req: MedusaRequest, res: MedusaResponse) => {
       /* Values of the category-defined product fields (admin "Category
        * fields"); the rest of product metadata stays private. */
       p.custom_fields = p.metadata?.custom_fields ?? {}
+      /* Declared actives per serving (admin "Product details" → Formula). */
+      p.formula = Array.isArray(p.metadata?.formula)
+        ? (p.metadata.formula as any[])
+          .filter((r) => r && typeof r.name === "string" && r.name.trim())
+          .map((r) => ({ name: String(r.name), amount: r.amount == null ? "" : String(r.amount), unit: r.unit == null ? "" : String(r.unit) }))
+        : []
       delete p.metadata
       p.brand = storeBrand(p.collection)
       delete p.collection
