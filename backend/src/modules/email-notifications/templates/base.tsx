@@ -107,7 +107,7 @@ export const Base: React.FC<BaseProps> = ({ preview, children }) => {
               </div>
             </Section>
 
-            {/* Brand footer band — DBA address (KAJA-required) + contact + compliance. */}
+            {/* Brand footer band: city and state only (owner, 2026-12-02, over the KAJA DBA-address note) + contact + compliance. */}
             <div style={{ height: '1px', backgroundColor: '#DDD7C4' }} />
             <Section
               style={{
@@ -138,7 +138,7 @@ export const Base: React.FC<BaseProps> = ({ preview, children }) => {
                   lineHeight: '1.5',
                 }}
               >
-                13220 Murphy Rd, Suite 100 · Stafford, TX 77477
+                Stafford, TX
               </Text>
               <Text
                 style={{

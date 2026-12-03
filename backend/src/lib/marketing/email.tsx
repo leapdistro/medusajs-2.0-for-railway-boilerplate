@@ -298,7 +298,7 @@ export function MarketingEmail(input: RenderInput) {
               Mind Body Spirit
             </Text>
             <Text style={{ margin: "6px 0 0", fontFamily: SANS, fontSize: "12px", color: C.mute, lineHeight: "1.5" }}>
-              13220 Murphy Rd, Suite 100 · Stafford, TX 77477
+              Stafford, TX
             </Text>
             <Text style={{ margin: "10px 0 0", fontFamily: SANS, fontSize: "12px", color: C.mute }}>
               <Link href="mailto:wholesale@hempmbs.com" style={{ color: C.ink, textDecoration: "underline", fontWeight: 600 }}>wholesale@hempmbs.com</Link>
