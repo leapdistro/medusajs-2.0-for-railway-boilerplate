@@ -619,7 +619,7 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
           {text("railSameSub", { hint: "Line under \"More …\" on product pages. Blank: no line." })}
           {text("railLevelUpSub", { hint: "Line under \"Add more tiers\" (tiered products only). Blank: no line." })}
           {text("railExpandSub", { hint: "Line under \"Expand your categories\". Blank: no line." })}
-          {text("detailFocus", { placeholder: "70% 100% 2.2", hint: "Product pages with a formula show a close-up beside \"What's inside\", zoomed into the main photo: across %, down %, zoom (e.g. 70% 100% 2.2 = bottom-right, 2.2×). Blank: no close-up." })}
+          {text("detailFocus", { placeholder: "70% 100% 2.2", hint: "Product pages with a formula show a close-up beside \"What's inside\", zoomed into the main photo: across %, down %, zoom (e.g. 70% 100% 2.2 = bottom-right, 2.2×). Add #2 to zoom into the second photo instead (70% 100% 2.2 #2). Blank: no close-up." })}
           {text("detailNote", { placeholder: "Grand size. | 11 g per gummy", hint: "Note card on the close-up: title | small line. Blank: no note." })}
           {text("boxNotes", { area: true, placeholder: "front 16% 41% | Tear-away front turns it into a counter display", hint: "Numbered notes on the angled display box photo (products with a box photo and its corners), with a key beside it. One note a line: front or side, across % from that face's left edge, up % from its foot, | then the text. Up to five. Blank: no notes." })}
           <div className="flex flex-col gap-1">
