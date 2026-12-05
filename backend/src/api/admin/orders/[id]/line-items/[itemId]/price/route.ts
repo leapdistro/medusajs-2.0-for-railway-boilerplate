@@ -3,10 +3,10 @@ import { ChangeActionType, ContainerRegistrationKeys, Modules } from "@medusajs/
 import {
   beginOrderEditOrderWorkflow,
   cancelBeginOrderEditWorkflow,
-  confirmOrderEditRequestWorkflow,
   createOrderChangeActionsWorkflow,
   requestOrderEditRequestWorkflow,
 } from "@medusajs/medusa/core-flows"
+import { confirmPriceEditWorkflow } from "../../../../../../../workflows/confirm-price-edit"
 
 /**
  * POST /admin/orders/:id/line-items/:itemId/price
@@ -207,8 +207,12 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
       input: { order_id: orderId, requested_by: actorId } as any,
     })
 
-    await confirmOrderEditRequestWorkflow(req.scope).run({
-      input: { order_id: orderId, confirmed_by: actorId } as any,
+    /* Our price-only confirm, not Medusa's: Medusa's re-reserves the
+     * line's full quantity even when it's already fulfilled, leaving a
+     * reservation nothing clears (and fails when the shelf is empty).
+     * See workflows/confirm-price-edit.ts. */
+    await confirmPriceEditWorkflow(req.scope).run({
+      input: { order_id: orderId, order_change_id: orderChangeId, confirmed_by: actorId },
     })
   } catch (e: any) {
     /* Roll back the edit session so a retry doesn't collide with a
