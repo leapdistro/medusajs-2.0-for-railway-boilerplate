@@ -101,6 +101,9 @@ const medusaConfig = {
       resolve: './src/modules/marketing',
     },
     {
+      resolve: './src/modules/mbs-messages',
+    },
+    {
       resolve: './src/modules/qbo-sync',
     },
     {

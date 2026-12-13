@@ -1,4 +1,4 @@
-import { Hr, Text } from '@react-email/components'
+import { Hr, Link, Text } from '@react-email/components'
 import { Base, Headline, P } from './base'
 
 /** Template key — referenced by the /store/mbs/contact route. */
@@ -12,6 +12,10 @@ export interface ContactTeamProps {
   company?: string | null
   message: string
   preview?: string
+  /** "reply": an answer that came back into an Admin → Messages thread. */
+  kind?: 'new' | 'reply'
+  /** Link to the conversation in Admin → Messages. */
+  adminUrl?: string | null
 }
 
 export const isContactTeamData = (data: any): data is ContactTeamProps =>
@@ -31,11 +35,13 @@ export const ContactTeamEmail = ({
   company,
   message,
   preview,
+  kind = 'new',
+  adminUrl,
 }: ContactTeamProps) => {
   const previewLine = preview ?? `${subject} — ${name} (${email})`
   return (
     <Base preview={previewLine}>
-      <Headline>Contact form: <span style={{ backgroundColor: '#FFE6B8', padding: '0 4px' }}>{subject}.</span></Headline>
+      <Headline>{kind === 'reply' ? 'New reply: ' : 'Contact form: '}<span style={{ backgroundColor: '#FFE6B8', padding: '0 4px' }}>{subject}.</span></Headline>
 
       <P><strong>From:</strong> {name}</P>
       <P><strong>Email:</strong> {email}</P>
@@ -72,7 +78,15 @@ export const ContactTeamEmail = ({
 
       <Hr style={{ border: 0, borderTop: '1px solid #DDD7C4', margin: '28px 0 16px' }} />
 
-      <P muted>Reply directly to this email — it goes to the sender.</P>
+      {adminUrl ? (
+        <P>
+          <Link href={adminUrl} style={{ color: '#171B14', textDecoration: 'underline', fontWeight: 700 }}>
+            Reply in Admin → Messages
+          </Link>{' '}
+          keeps the whole conversation in one place.
+        </P>
+      ) : null}
+      {kind === 'reply' ? null : <P muted>Replying to this email goes to the sender too, but it won’t show in Admin → Messages.</P>}
     </Base>
   )
 }

@@ -16,6 +16,8 @@ import * as React from 'react'
 interface BaseProps {
   preview?: string
   children: React.ReactNode
+  /** The small line under the card. Defaults to the wholesale-account one. */
+  caption?: string
 }
 
 /**
@@ -35,7 +37,7 @@ interface BaseProps {
 const LOGO_URL = `${process.env.STOREFRONT_URL || 'https://mbs-storefront-blue.vercel.app'}/logos/mbsblack.png`
 const STOREFRONT_BASE = process.env.STOREFRONT_URL || 'https://mbs-storefront-blue.vercel.app'
 
-export const Base: React.FC<BaseProps> = ({ preview, children }) => {
+export const Base: React.FC<BaseProps> = ({ preview, children, caption }) => {
   return (
     <Html>
       {/* Force-light rendering — opts out of Apple Mail iOS / Outlook
@@ -189,7 +191,7 @@ export const Base: React.FC<BaseProps> = ({ preview, children }) => {
                 lineHeight: '1.5',
               }}
             >
-              You&rsquo;re receiving this transactional email because you applied for or hold a Mind Body Spirit wholesale account.
+              {caption ?? <>You&rsquo;re receiving this transactional email because you applied for or hold a Mind Body Spirit wholesale account.</>}
             </Text>
           </Container>
         </Body>

@@ -1,6 +1,8 @@
 import { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 import { ContainerRegistrationKeys, Modules } from "@medusajs/framework/utils"
 import { sendFeedNotification } from "../../../../lib/feed-notification"
+import { createContactThread } from "../../../../lib/messages/threads"
+import { messagesConfig } from "../../../../lib/messages/config"
 
 /**
  * POST /store/mbs/contact
@@ -76,6 +78,17 @@ export const POST = async (req: MedusaRequest, res: MedusaResponse) => {
     return res.status(400).json({ ok: false, message: "Message is too long — please shorten to under 5000 characters." })
   }
 
+  /* Save the conversation for Admin → Messages (replies are sent from
+   * there). Best-effort like the emails: the sender still gets "Sent". */
+  let threadId: string | null = null
+  try {
+    const thread = await createContactThread(req.scope, { name, email, phone, company, subject, message })
+    threadId = thread.id
+  } catch (e: any) {
+    logger.error(`[/store/mbs/contact] couldn't save the conversation: ${e?.message}`)
+  }
+  const adminUrl = threadId ? messagesConfig().adminUrl(threadId) : null
+
   /* Send the two emails — best-effort. We log + still 200 on Resend
    * failure so the sender's "Sent ✓" UI doesn't lie about the
    * downstream state of our mail provider. The bell notification
@@ -97,7 +110,7 @@ export const POST = async (req: MedusaRequest, res: MedusaResponse) => {
             subject: `Contact form: ${subject} — ${name}`,
             replyTo: email,
           },
-          subject, name, email, phone, company, message,
+          subject, name, email, phone, company, message, adminUrl,
         },
       }])
       /* Auto-reply confirmation to the sender. */
@@ -131,7 +144,8 @@ export const POST = async (req: MedusaRequest, res: MedusaResponse) => {
       `${name} <${email}>\n` +
       (company ? `${company}\n` : "") +
       (phone ? `${phone}\n` : "") +
-      `\n${message.slice(0, 300)}${message.length > 300 ? "…" : ""}`,
+      `\n${message.slice(0, 300)}${message.length > 300 ? "…" : ""}` +
+      (threadId ? `\n\nReply in Admin → Messages` : ""),
   })
 
   return res.json({ ok: true })

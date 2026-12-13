@@ -56,6 +56,11 @@ import {
   CONTACT_APPLICANT,
   isContactApplicantData,
 } from './contact-applicant'
+import {
+  MessageReplyEmail,
+  MESSAGE_REPLY,
+  isMessageReplyData,
+} from './message-reply'
 
 export const EmailTemplates = {
   INVITE_USER,
@@ -70,6 +75,7 @@ export const EmailTemplates = {
   ORDER_CANCELLED,
   CONTACT_TEAM,
   CONTACT_APPLICANT,
+  MESSAGE_REPLY,
 } as const
 
 export type EmailTemplateType = keyof typeof EmailTemplates
@@ -123,6 +129,10 @@ export function generateEmailTemplate(templateKey: string, data: unknown): React
     case EmailTemplates.CONTACT_APPLICANT:
       if (!isContactApplicantData(data)) throw new MedusaError(MedusaError.Types.INVALID_DATA, `Invalid data for "${EmailTemplates.CONTACT_APPLICANT}"`)
       return <ContactApplicantEmail {...data} />
+
+    case EmailTemplates.MESSAGE_REPLY:
+      if (!isMessageReplyData(data)) throw new MedusaError(MedusaError.Types.INVALID_DATA, `Invalid data for "${EmailTemplates.MESSAGE_REPLY}"`)
+      return <MessageReplyEmail {...data} />
 
     default:
       throw new MedusaError(MedusaError.Types.INVALID_DATA, `Unknown template key: "${templateKey}"`)
