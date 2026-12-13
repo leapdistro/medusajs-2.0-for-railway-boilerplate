@@ -2,20 +2,9 @@ import { Modules } from "@medusajs/framework/utils"
 import { messagesConfig, replyAddress } from "./config"
 import { messagesService, touchThread, type MessageRow, type ThreadRow } from "./threads"
 import { cleanText } from "./text"
+import { signatureForUser, signatureText } from "./signature"
 
 const MAX_REPLY = 10_000
-
-/** "Sam" (admin user's first name) → "Sam, Mind Body Spirit". */
-async function signatureFor(container: any, userId: string | null): Promise<{ signature: string; name: string | null }> {
-  if (!userId) return { signature: "The Mind Body Spirit team", name: null }
-  try {
-    const user = await container.resolve(Modules.USER).retrieveUser(userId)
-    const first = String(user?.first_name ?? "").trim()
-    return first ? { signature: `${first}, Mind Body Spirit`, name: first } : { signature: "The Mind Body Spirit team", name: null }
-  } catch {
-    return { signature: "The Mind Body Spirit team", name: null }
-  }
-}
 
 export class ReplyError extends Error {
   constructor(message: string, public status = 400) { super(message) }
@@ -64,10 +53,11 @@ export async function sendReply(container: any, args: {
     { thread_id: thread.id, direction: "in" },
     { take: 1, order: { created_at: "DESC" } },
   ))[0]
-  const { signature, name } = await signatureFor(container, msg.sent_by ?? args.userId)
+  const signature = await signatureForUser(container, msg.sent_by ?? args.userId)
+  const name = signature.name || null
   const subject = /^re:/i.test(thread.subject) ? thread.subject : `Re: ${thread.subject}`
   const quoted = lastIn ? (lastIn.body.length > 1500 ? `${lastIn.body.slice(0, 1500)}…` : lastIn.body) : null
-  const text = `${msg.body}\n\n— ${signature}${quoted ? `\n\n${"-".repeat(20)}\nYou wrote:\n${quoted.split("\n").map((l) => `> ${l}`).join("\n")}` : ""}`
+  const text = `${msg.body}\n\n${signatureText(signature)}${quoted ? `\n\n${"-".repeat(20)}\nYou wrote:\n${quoted.split("\n").map((l) => `> ${l}`).join("\n")}` : ""}`
 
   let error: string | null = null
   let providerId: string | null = null

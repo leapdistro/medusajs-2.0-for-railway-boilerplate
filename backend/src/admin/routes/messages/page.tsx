@@ -1,5 +1,5 @@
 import { defineRouteConfig } from "@medusajs/admin-sdk"
-import { Badge, Button, Container, Heading, Input, Text, Textarea, toast } from "@medusajs/ui"
+import { Badge, Button, Container, Drawer, Heading, Input, Label, Text, Textarea, toast } from "@medusajs/ui"
 import { useCallback, useEffect, useRef, useState } from "react"
 
 /**
@@ -408,7 +408,7 @@ const Conversation = ({ detail, canSend, onBack, onPatch, onSent }: {
         />
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Text size="xsmall" className="text-ui-fg-muted">
-            Emailed to {t.email}, signed with your first name. Their answer shows up here. ⌘/Ctrl + Enter sends.
+            Emailed to {t.email} with <SignatureLink />. Their answer shows up here. ⌘/Ctrl + Enter sends.
           </Text>
           <Button size="small" isLoading={sending} disabled={!canSend || !draft.trim()} onClick={() => send()}>
             Send reply
@@ -416,6 +416,103 @@ const Conversation = ({ detail, canSend, onBack, onPatch, onSent }: {
         </div>
       </div>
     </div>
+  )
+}
+
+/* ─────────────── My signature (lib/messages/signature.ts) ─────────────── */
+type Personal = { signoff: string; name: string; title: string; phone: string }
+type SigState = {
+  signature: Personal
+  saved: boolean
+  defaults: { signoff: string; name: string }
+  company: { company: string; location: string; phone: string | null; email: string; website: string; applyUrl: string }
+}
+
+/** "your signature (Sam Momin, Wholesale Manager)" + the editor drawer. */
+const SignatureLink = () => {
+  const [state, setState] = useState<SigState | null>(null)
+  const [open, setOpen] = useState(false)
+  const [form, setForm] = useState<Personal>({ signoff: "", name: "", title: "", phone: "" })
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    api<SigState>("/admin/mbs/message-signature").then(setState).catch(() => setState(null))
+  }, [])
+  const edit = () => { if (state) setForm(state.signature); setOpen(true) }
+  const save = async () => {
+    setSaving(true)
+    try {
+      setState(await api<SigState>("/admin/mbs/message-signature", form))
+      toast.success("Signature saved")
+      setOpen(false)
+    } catch (e: any) {
+      toast.error(e?.message ?? "Couldn't save the signature")
+    } finally {
+      setSaving(false)
+    }
+  }
+  const who = state ? [state.signature.name, state.signature.title].filter(Boolean).join(", ") : ""
+  const set = (k: keyof Personal) => (e: React.ChangeEvent<HTMLInputElement>) => setForm((f) => ({ ...f, [k]: e.target.value }))
+  const c = state?.company
+
+  return (
+    <>
+      your signature{who ? ` (${who})` : ""}{" "}
+      <button type="button" className="text-ui-fg-interactive" onClick={edit} disabled={!state}>
+        {state && !state.saved ? "Set up signature" : "Edit"}
+      </button>
+      <Drawer open={open} onOpenChange={setOpen}>
+        <Drawer.Content>
+          <Drawer.Header><Drawer.Title>My email signature</Drawer.Title></Drawer.Header>
+          <Drawer.Body className="flex flex-col gap-4 overflow-y-auto">
+            <Text size="small" className="text-ui-fg-subtle">
+              Added under every reply you send from Messages. Only you use it.
+            </Text>
+            <div className="flex flex-col gap-1">
+              <Label size="small">Sign-off</Label>
+              <Input value={form.signoff} onChange={set("signoff")} placeholder={state?.defaults.signoff} />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label size="small">Name</Label>
+              <Input value={form.name} onChange={set("name")} placeholder={state?.defaults.name || "Your name"} />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label size="small">Title (optional)</Label>
+              <Input value={form.title} onChange={set("title")} placeholder="e.g. Wholesale Manager" />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label size="small">Direct phone (optional)</Label>
+              <Input value={form.phone} onChange={set("phone")} placeholder="Leave blank to show only the company number" />
+            </div>
+
+            <Text size="small" weight="plus" className="mt-2">Preview</Text>
+            <div className="rounded-lg border border-ui-border-base bg-ui-bg-base px-4 py-3">
+              {form.signoff ? <Text size="small" className="mb-3">{form.signoff}</Text> : null}
+              <Text size="small" weight="plus">{form.name || state?.defaults.name || "The Mind Body Spirit team"}</Text>
+              {form.title ? <Text size="small" className="text-ui-fg-subtle">{form.title}</Text> : null}
+              {form.phone ? <Text size="small" className="text-ui-fg-subtle">Direct: {form.phone}</Text> : null}
+              {c ? (
+                <div className="mt-3 border-l-2 border-ui-border-base pl-3">
+                  <Text size="xsmall" weight="plus" className="uppercase">{c.company}</Text>
+                  <Text size="xsmall" className="text-ui-fg-subtle">{[c.phone, c.website, c.email].filter(Boolean).join(" · ")}</Text>
+                  <Text size="xsmall" className="text-ui-fg-subtle">{c.location}</Text>
+                  <Text size="xsmall" weight="plus" className="underline">Apply for wholesale →</Text>
+                </div>
+              ) : null}
+            </div>
+            <Text size="xsmall" className="text-ui-fg-muted">
+              The company lines are shared by everyone. The phone and email come from{" "}
+              <a className="text-ui-fg-interactive" href="/app/mbs-settings">MBS Settings → Contact Info</a>.
+              {c && !c.phone ? " No company phone is set there yet." : ""}
+            </Text>
+          </Drawer.Body>
+          <Drawer.Footer>
+            <Drawer.Close asChild><Button size="small" variant="secondary">Cancel</Button></Drawer.Close>
+            <Button size="small" isLoading={saving} onClick={save}>Save signature</Button>
+          </Drawer.Footer>
+        </Drawer.Content>
+      </Drawer>
+    </>
   )
 }
 

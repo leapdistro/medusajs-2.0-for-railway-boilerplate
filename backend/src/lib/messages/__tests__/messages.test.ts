@@ -12,6 +12,7 @@ import { createContactThread } from "../threads"
 import { sendReply, ReplyError } from "../reply"
 import { pollInbound, inboundState } from "../inbound"
 import { htmlToText, parseAddress, stripQuoted } from "../text"
+import { cleanPersonal, personalFor, signatureText } from "../signature"
 
 /* ---------- fakes ---------- */
 let seq = 0
@@ -59,7 +60,8 @@ function container() {
           return list.map((_, i) => ({ id: `noti_${i}`, external_id: `re_${++seq}`, status: "success" }))
         },
       }
-      if (key === "user") return { async retrieveUser() { return { first_name: "Sam" } } }
+      if (key === "user") return { async retrieveUser() { return { first_name: "Sam", last_name: "Momin", metadata: { mbs_signature: { title: "Wholesale Manager" } } } } }
+      if (key === "mbsSettingsModuleService") return { async getSetting() { return { support_email: "wholesale@hempmbs.com", support_phone: "1-888-618-0533" } } }
       if (key === "logger") return { warn() {}, info() {} }
       throw new Error(`unexpected resolve ${key}`)
     },
@@ -114,7 +116,11 @@ describe("reply", () => {
     assert.equal(n.from, "Mind Body Spirit <wholesale@hempmbs.com>")
     assert.equal(n.data.emailOptions.replyTo, `Mind Body Spirit <t-${t.reply_token}@reply.hempmbs.com>`)
     assert.equal(n.data.emailOptions.subject, "Re: Wholesale inquiry")
-    assert.equal(n.data.signature, "Sam, Mind Body Spirit")
+    assert.equal(n.data.signature.name, "Sam Momin")
+    assert.equal(n.data.signature.title, "Wholesale Manager")
+    assert.equal(n.data.signature.signoff, "Thanks,")
+    assert.equal(n.data.signature.company.phone, "1-888-618-0533")
+    assert.match(n.data.emailOptions.text, /Sending it now\.\n\nThanks,\n\nSam Momin\nWholesale Manager\n\nMind Body Spirit · Stafford, TX\n1-888-618-0533 · hempmbs\.com\nwholesale@hempmbs\.com\nApply for wholesale: https:\/\/www\.hempmbs\.com\/apply/)
     assert.match(n.data.emailOptions.text, /> Can you send pricing sheets/)
     const th = store.threads[0]
     assert.equal(th.unread, false)
@@ -211,5 +217,27 @@ describe("bell import", () => {
     const p = parseContactNotice("New contact: Other", `Jo <jo@x.com>\n\n${"a".repeat(300)}…`)!
     assert.equal(p.company, null); assert.equal(p.phone, null); assert.equal(p.truncated, true)
     assert.equal(parseContactNotice("New contact: Other", "garbage"), null)
+  })
+})
+
+describe("signature", () => {
+  it("keeps typed lines on one line and within limits", () => {
+    const p = cleanPersonal({ name: "Sam\nMomin", title: "x".repeat(200), phone: 42, junk: "no" })
+    assert.equal(p.name, "Sam Momin")
+    assert.equal(p.title!.length, 80)
+    assert.equal(p.phone, "42")
+    assert.equal("junk" in p, false)
+    assert.equal("signoff" in p, false)
+  })
+  it("falls back to the account name and the default sign-off", () => {
+    const p = personalFor({ first_name: "Sam", last_name: "Momin", metadata: { mbs_signature: { name: "", signoff: "" } } })
+    assert.equal(p.name, "Sam Momin")
+    assert.equal(p.signoff, "")
+    assert.equal(personalFor({ first_name: "Ana" }).signoff, "Thanks,")
+  })
+  it("text version skips blank personal lines and signs for the team without a name", () => {
+    const company = { company: "Mind Body Spirit", location: "Stafford, TX", phone: null, email: "w@x.com", website: "hempmbs.com", websiteUrl: "https://www.hempmbs.com", applyUrl: "https://www.hempmbs.com/apply" }
+    const t = signatureText({ signoff: "", name: "", title: "", phone: "", company })
+    assert.equal(t, "The Mind Body Spirit team\n\nMind Body Spirit · Stafford, TX\nhempmbs.com\nw@x.com\nApply for wholesale: https://www.hempmbs.com/apply")
   })
 })
