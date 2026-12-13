@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react"
 import { CategoryProfilesForm } from "../../components/category-profiles-form"
 import { PriceLevelForm } from "../../components/price-level-form"
 import { ShippingRatesForm } from "../../components/shipping-rates-form"
+import { MessageSignatureForm } from "../../components/message-signature-form"
 import { formatGrams } from "../../../lib/label-weight"
 
 /* Inline gear SVG so we don't need to depend on @medusajs/icons. Sized
@@ -74,7 +75,11 @@ async function saveSetting(key: string, value: unknown, description?: string): P
 }
 
 const MbsSettingsPage = () => {
-  const [tab, setTab] = useState<TabId>("payment_info")
+  const [tab, setTab] = useState<TabId>(() => {
+    /* ?tab=contact_info opens a tab directly (Messages links to the signature). */
+    const q = new URLSearchParams(window.location.search).get("tab")
+    return (TABS.find((t) => t.id === q)?.id ?? "payment_info") as TabId
+  })
   const [rows, setRows] = useState<Record<string, SettingRow>>({})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -286,6 +291,9 @@ const ContactInfoForm = ({ row, onSaved }: { row?: SettingRow; onSaved: (r: Sett
       <Field label="Hours"><Input value={v.hours} onChange={(e) => setV((p) => ({ ...p, hours: e.target.value }))} /></Field>
       <div>
         <Button variant="primary" onClick={save} isLoading={saving}>Save Contact Info</Button>
+      </div>
+      <div className="border-t border-ui-border-base pt-6">
+        <MessageSignatureForm contact={{ phone: v.support_phone, email: v.support_email }} />
       </div>
     </div>
   )
