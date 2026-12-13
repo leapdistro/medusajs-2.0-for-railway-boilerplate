@@ -60,5 +60,5 @@ export default async function receivingToOwnerPrices({
 }
 
 export const config: SubscriberConfig = {
-  event: "receiving.saved",
+  event: ["receiving.saved", "receiving.tier_changed"],
 }

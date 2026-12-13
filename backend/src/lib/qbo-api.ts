@@ -977,6 +977,37 @@ export async function findItemBySku(
   return item ? { id: String(item.Id), name: item.Name } : null
 }
 
+/** Every non-category Item with this SKU, oldest first, as QBO returns
+ *  them (Id, SyncToken, Name, Sku, ParentRef…). Used by the tier switch
+ *  (lib/tier-switch.ts), which needs the SyncToken to rename an item. */
+export async function itemsBySku(qbo: QboService, conn: QboConnectionRow, sku: string): Promise<any[]> {
+  const fresh = await ensureFreshAccessToken(qbo, conn)
+  const json = await qboFetch(
+    fresh,
+    `/query?query=${encodeURIComponent(`select * from Item where Sku = '${sku.replace(/'/g, "''")}'`)}`,
+  )
+  return ((json?.QueryResponse?.Item ?? []) as any[])
+    .filter((i) => i?.Type !== "Category")
+    .sort((a, b) => Number(a?.Id ?? 0) - Number(b?.Id ?? 0))
+}
+
+/** Items with exactly this Name (any type), for duplicate-name checks. */
+export async function itemsByName(qbo: QboService, conn: QboConnectionRow, name: string): Promise<any[]> {
+  const fresh = await ensureFreshAccessToken(qbo, conn)
+  const json = await qboFetch(
+    fresh,
+    `/query?query=${encodeURIComponent(`select * from Item where Name = '${name.replace(/'/g, "''")}'`)}`,
+  )
+  return (json?.QueryResponse?.Item ?? []) as any[]
+}
+
+/** Sparse Item update (body carries Id + SyncToken). Returns the Item. */
+export async function updateItemSparse(qbo: QboService, conn: QboConnectionRow, body: Record<string, unknown>): Promise<any> {
+  const fresh = await ensureFreshAccessToken(qbo, conn)
+  const json = await qboFetch(fresh, `/item`, { method: "POST", body: JSON.stringify({ ...body, sparse: true }) })
+  return json?.Item
+}
+
 /* ─── Service item find-or-create (Shipping, Discount, etc.) ─── */
 
 /**

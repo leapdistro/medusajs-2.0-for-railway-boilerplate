@@ -10,6 +10,7 @@ import {
 import { VendorPicker, supplierReady, useQboVendors, type SupplierFields } from "../../components/vendor-picker"
 import { ReceiveStock } from "../../components/receive-stock"
 import { ReceivedLabels } from "../../components/print-labels"
+import { ReceivedTiers } from "../../components/tier-switch"
 import { QboBill } from "../../components/qbo-bill"
 import { AnnounceReceivingButton } from "../../components/announce-receiving"
 
@@ -1154,6 +1155,7 @@ const ReviewView: React.FC<{
           <Button variant="transparent" onClick={onRestart}>Start New Receiving</Button>
         </div>
         <ReceivedLabels historyId={saved.historyId} />
+        <ReceivedTiers historyId={saved.historyId} />
       </div>
     )
   }

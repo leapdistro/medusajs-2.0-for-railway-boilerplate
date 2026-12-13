@@ -145,7 +145,7 @@ export type SaveRowResult = {
 /* SKU generation moved to src/lib/sku.ts — single source of truth used
  * across receiving + manual product flows + the QBO Item push. */
 
-function slugify(s: string): string {
+export function slugify(s: string): string {
   return s
     .toLowerCase()
     .trim()

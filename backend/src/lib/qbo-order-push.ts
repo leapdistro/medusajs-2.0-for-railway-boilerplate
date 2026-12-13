@@ -23,6 +23,7 @@ import {
   invoicePublicUrl,
   resolveCategoryChain,
 } from "./qbo-api"
+import { currentSkuOf, loadSkuRenames, type SkuRename } from "./sku-renames"
 import { QBO_CONNECTION_MODULE } from "../modules/qbo-connection"
 import { billableItemsTotal, billableLines, orderedItemsTotal, unitPriceOf } from "./billable-quantities"
 
@@ -264,13 +265,25 @@ export async function buildInvoiceDraft(
   const billing = billableLines(order.items, { canceled: order.status === "canceled" })
   const billedByLine = new Map(billing.lines.map((l) => [l.id, l.billed]))
 
+  let skuRenames: SkuRename[] | undefined
   for (const item of order.items ?? []) {
     const vSku = item.variant_sku as string | null
     if (!vSku) {
       missing.push(item.product_title ?? item.title ?? "untitled line")
       continue
     }
-    const baseSku = baseFromVariantSku(vSku)
+    /* A line placed before a tier switch carries the old SKU; its QBO
+     * item now has the new one (lib/sku-renames.ts). Only for a SKU a
+     * switch renamed: the line's own variant's SKU now (the same strain
+     * received into the old tier later is a different product with its
+     * own variants, so its lines keep theirs), or, when that variant is
+     * gone, where the rename map leads. Every other line is unchanged. */
+    const lineSku = baseFromVariantSku(vSku)
+    let baseSku = lineSku
+    if (currentSkuOf(skuRenames ??= await loadSkuRenames(scope), lineSku)) {
+      const liveSku = item.variant?.sku as string | null | undefined
+      baseSku = liveSku ? baseFromVariantSku(liveSku) : currentSkuOf(skuRenames, lineSku) ?? lineSku
+    }
     let found = await findItemBySku(qbo, conn, baseSku).catch(() => null)
     if (!found && opts.dryRun) {
       missing.push(`${item.product_title ?? item.title ?? "untitled"} (SKU ${baseSku}, would be created)`)
@@ -586,6 +599,8 @@ export async function loadQboOrder(
        * "QP", "30 ct Box"). items.title may have been cart-derived
        * differently — prefer variant.title for invoice descriptions. */
       "items.variant.title",
+      /* Current SKU, for lines placed before a tier switch (sku-renames). */
+      "items.variant.sku",
       /* variant.inventory_items[].required_quantity is the pool-unit
        * multiplier per variant (QP=1, Half=2, LB=4 for flower). Used
        * to convert order-line variant count → pool-unit count for the

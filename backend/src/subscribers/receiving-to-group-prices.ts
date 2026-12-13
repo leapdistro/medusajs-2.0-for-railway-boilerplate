@@ -96,5 +96,5 @@ export default async function receivingToGroupPrices({
 }
 
 export const config: SubscriberConfig = {
-  event: "receiving.saved",
+  event: ["receiving.saved", "receiving.tier_changed"],
 }

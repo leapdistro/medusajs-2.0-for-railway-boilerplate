@@ -2,6 +2,7 @@ import { Badge, Button, Container, Heading, Text } from "@medusajs/ui"
 import { useEffect, useState } from "react"
 import { PrintLabelButton, usePrintable } from "../../../../components/print-labels"
 import { QboBill } from "../../../../components/qbo-bill"
+import { TierSwitchButton } from "../../../../components/tier-switch"
 import { AnnounceReceivingButton } from "../../../../components/announce-receiving"
 
 /**
@@ -157,6 +158,7 @@ const ReceivingHistoryDetailPage = () => {
           <thead>
             <tr style={{ background: "#F3F1EA", borderBottom: "1.5px solid #0A0A0A" }}>
               <Th>Strain</Th>
+              <Th>Tier</Th>
               <Th>Action</Th>
               <Th align="right">Units</Th>
               <Th align="right">Landed / Unit</Th>
@@ -175,6 +177,18 @@ const ReceivingHistoryDetailPage = () => {
                   background: l.action === "failed" ? "rgba(185,28,28,0.05)" : undefined,
                 }}>
                   <Td>{l.strainName}</Td>
+                  <Td>
+                    {l.productId && l.tierLabel && l.action !== "failed"
+                      ? <TierSwitchButton
+                          productId={l.productId}
+                          tierLabel={l.tierLabel}
+                          onDone={reload}
+                          reprint={printable?.format && printable.printable[l.productId] && l.poolUnitLabel
+                            ? <PrintLabelButton productId={l.productId} unit={l.poolUnitLabel} formatLabel={printable.format.label} qty={l.qtyQps} />
+                            : undefined}
+                        />
+                      : (l.tierLabel ?? "—")}
+                  </Td>
                   <Td>
                     {l.action === "created"   && <Badge color="green">created</Badge>}
                     {l.action === "restocked" && <Badge color="blue">restocked</Badge>}
