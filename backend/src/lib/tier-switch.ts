@@ -40,8 +40,16 @@ import { recordSkuRename } from "./sku-renames"
  * writes already made (and the QBO rename) are put back.
  */
 
+export type ExistingProduct = { id: string; title: string; handle: string }
+
 export class TierSwitchError extends Error {
-  constructor(message: string, public status = 400) { super(message) }
+  /** Set when the strain already exists in the target tier: the caller
+   *  can offer "Add to the existing one" (lib/tier-combine.ts). */
+  existing?: ExistingProduct
+  constructor(message: string, public status = 400, existing?: ExistingProduct) {
+    super(message)
+    if (existing) this.existing = existing
+  }
 }
 
 type Variant = {
@@ -187,10 +195,29 @@ export async function planTierSwitch(container: any, productId: string, toKey: s
     })
   }
 
-  /* No other product, size or stock item may already have the new SKUs. */
+  /* The same strain already in the target tier (by address, or owning
+   * the new SKUs) can't be a second product: offer to add to it. */
   const productService: any = container.resolve(Modules.PRODUCT)
   const clash = ((await productService.listProductVariants({ sku: planVariants.map((v) => v.sku.to) }, { take: 20, relations: ["product"] })) as any[])
     .filter((v) => v.product_id !== productId && v.product?.id !== productId)
+  const strainSlug = slugify(p.title ?? "")
+  const plain = `${toKey}-${strainSlug}`
+  const subHandle = ctx.subcategoryHandles[toKey]
+  const scoped = subHandle && subHandle !== toKey ? `${subHandle}-${strainSlug}` : `${ctx.enumRootHandle}-${toKey}-${strainSlug}`
+  const clashIds = [...new Set(clash.map((v) => String(v.product_id ?? v.product?.id)))]
+  const { data: taken } = await query.graph({ entity: "product", fields: ["id", "title", "handle", "categories.id"], filters: { handle: [plain, scoped] } })
+  const { data: clashing } = clashIds.length
+    ? await query.graph({ entity: "product", fields: ["id", "title", "handle", "categories.id"], filters: { id: clashIds } })
+    : { data: [] as any[] }
+  const others = [...(taken as any[]), ...(clashing as any[])].filter((x) => x.id !== productId)
+  const sameTier = others.find((x) => (x.categories ?? []).some((c: any) => c.id === toCategoryId))
+  if (sameTier) {
+    throw new TierSwitchError(
+      `There's already a "${sameTier.title}" in ${toSub.label}. Moving this one there would make two, so instead you can add this stock to that one.`,
+      409,
+      { id: sameTier.id, title: sameTier.title, handle: sameTier.handle },
+    )
+  }
   if (clash.length) {
     throw new TierSwitchError(`${clash.map((v) => `${v.sku} belongs to "${v.product?.title ?? v.product_id}"`).join("; ")}. Is this strain already in ${toSub.label}?`, 409)
   }
@@ -201,16 +228,6 @@ export async function planTierSwitch(container: any, productId: string, toKey: s
   /* Handle: `<tier>-<strain>` like a new receiving; the category-scoped
    * form when another category owns that one. The same strain already
    * in the target tier is a refusal, not a merge. */
-  const strainSlug = slugify(p.title ?? "")
-  const plain = `${toKey}-${strainSlug}`
-  const subHandle = ctx.subcategoryHandles[toKey]
-  const scoped = subHandle && subHandle !== toKey ? `${subHandle}-${strainSlug}` : `${ctx.enumRootHandle}-${toKey}-${strainSlug}`
-  const { data: taken } = await query.graph({ entity: "product", fields: ["id", "title", "handle", "categories.id"], filters: { handle: [plain, scoped] } })
-  const others = (taken as any[]).filter((x) => x.id !== productId)
-  const sameTier = others.find((x) => (x.categories ?? []).some((c: any) => c.id === toCategoryId))
-  if (sameTier) {
-    throw new TierSwitchError(`"${sameTier.title}" is already in ${toSub.label} (${sameTier.handle}). Restock that one instead, or rename one of them.`, 409)
-  }
   let handleTo = plain
   if (others.some((x) => x.handle === plain)) handleTo = scoped
   if (others.some((x) => x.handle === handleTo)) throw new TierSwitchError(`Another product already uses the address ${handleTo}.`, 409)
@@ -356,6 +373,7 @@ export async function applyTierSwitch(container: any, plan: TierSwitchPlan, by: 
 
     /* 5. Product: category, handle, the old handle for redirects, a log. */
     const [cur] = await productService.listProducts({ id: plan.productId }, { take: 1, select: ["id", "metadata"] })
+    const curMetaBefore = { ...(cur?.metadata ?? {}) }
     const meta = { ...(cur?.metadata ?? {}) } as Record<string, any>
     const previous = new Set<string>(Array.isArray(meta.previous_handles) ? meta.previous_handles : [])
     if (plan.handle.from !== plan.handle.to) previous.add(plan.handle.from)
@@ -367,7 +385,7 @@ export async function applyTierSwitch(container: any, plan: TierSwitchPlan, by: 
       tier_changes: [...log, { from: plan.from.key, to: plan.to.key, at: new Date().toISOString(), by: by.name || by.userId || null, sku_from: plan.baseSku.from, sku_to: plan.baseSku.to }].slice(-20),
     }
     await productService.updateProducts(plan.productId, { handle: plan.handle.to, category_ids: plan.categoryIds.to, metadata: metaTo })
-    undo.push(() => productService.updateProducts(plan.productId, { handle: plan.handle.from, category_ids: plan.categoryIds.from, metadata: cur?.metadata ?? {} }))
+    undo.push(() => productService.updateProducts(plan.productId, { handle: plan.handle.from, category_ids: plan.categoryIds.from, metadata: curMetaBefore }))
   } catch (e: any) {
     logger.error(`[tier-switch] ${plan.productId} failed, undoing: ${e?.message}`)
     for (const u of undo.reverse()) {
@@ -419,7 +437,8 @@ export type { SaveContext }
 /** The product's tier and the tiers it can move to (same sizes). */
 export async function tierOptions(container: any, productId: string): Promise<{
   from: { key: string; label: string } | null
-  tiers: Array<{ key: string; label: string }>
+  tiers: Array<{ key: string; label: string; medusaName: string }>
+  profileKey?: string
   reason?: string
 }> {
   const query = container.resolve(ContainerRegistrationKeys.QUERY)
@@ -436,6 +455,6 @@ export async function tierOptions(container: any, productId: string): Promise<{
   const fromSizes = sizes(fromKey)
   const tiers = profile.subcategories
     .filter((s: any) => s.key !== fromKey && ctx.subcategoryIds[s.key] && sizes(s.key) === fromSizes)
-    .map((s: any) => ({ key: s.key, label: s.label }))
-  return { from: { key: fromKey, label: getSubcategory(profile, fromKey).label }, tiers }
+    .map((s: any) => ({ key: s.key, label: s.label, medusaName: s.medusaName }))
+  return { from: { key: fromKey, label: getSubcategory(profile, fromKey).label }, tiers, profileKey: profile.key }
 }

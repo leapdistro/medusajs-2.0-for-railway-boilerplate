@@ -878,6 +878,48 @@ export async function appendBillLines(
   return { id: String(updated.Id), total: Number(updated.TotalAmt) || 0, lines: (updated.Line ?? []).length }
 }
 
+export async function readBill(qbo: QboService, conn: QboConnectionRow, billId: string): Promise<any> {
+  const fresh = await ensureFreshAccessToken(qbo, conn)
+  const bill = (await qboFetch(fresh, `/bill/${encodeURIComponent(billId)}?minorversion=73`))?.Bill
+  if (!bill?.Id) throw new Error(`Bill ${billId} wasn't found in QuickBooks`)
+  return bill
+}
+
+/** Points the given Bill lines at another item (quantities, rates and
+ *  amounts unchanged). Returns the item they were on before, for undo.
+ *  The whole Line list goes back: a sparse update's Line replaces it. */
+export async function updateBillLines(
+  qbo: QboService,
+  conn: QboConnectionRow,
+  billId: string,
+  lineIds: string[],
+  item: { id: string; name: string },
+): Promise<{ id: string; name: string }> {
+  const fresh = await ensureFreshAccessToken(qbo, conn)
+  const current = await readBill(qbo, conn, billId)
+  let before: { id: string; name: string } | null = null
+  const Line = ((current.Line ?? []) as any[])
+    .filter((l) => l.DetailType !== "SubTotalLineDetail")
+    .map((l) => {
+      if (!lineIds.includes(String(l.Id))) return l
+      const ref = l.ItemBasedExpenseLineDetail?.ItemRef ?? {}
+      before ??= { id: String(ref.value ?? ""), name: String(ref.name ?? "") }
+      return { ...l, ItemBasedExpenseLineDetail: { ...l.ItemBasedExpenseLineDetail, ItemRef: { value: item.id, name: item.name } } }
+    })
+  if (!before) throw new Error(`Bill ${billId} has none of lines ${lineIds.join(", ")}`)
+  const body: any = {
+    Id: current.Id,
+    SyncToken: current.SyncToken,
+    sparse: true,
+    VendorRef: current.VendorRef,
+    ...(current.APAccountRef ? { APAccountRef: current.APAccountRef } : {}),
+    Line,
+  }
+  const updated = (await qboFetch(fresh, `/bill?minorversion=73`, { method: "POST", body: JSON.stringify(body) }))?.Bill
+  if (!updated?.Id) throw new Error(`Bill update returned no Id`)
+  return before
+}
+
 function round2(n: number): number {
   return Math.round(n * 100) / 100
 }

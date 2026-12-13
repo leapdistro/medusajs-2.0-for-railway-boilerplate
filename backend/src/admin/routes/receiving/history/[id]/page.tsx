@@ -182,6 +182,7 @@ const ReceivingHistoryDetailPage = () => {
                       ? <TierSwitchButton
                           productId={l.productId}
                           tierLabel={l.tierLabel}
+                          historyId={record.id}
                           onDone={reload}
                           reprint={printable?.format && printable.printable[l.productId] && l.poolUnitLabel
                             ? <PrintLabelButton productId={l.productId} unit={l.poolUnitLabel} formatLabel={printable.format.label} qty={l.qtyQps} />

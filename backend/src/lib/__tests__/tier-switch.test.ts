@@ -180,7 +180,8 @@ describe("tier switch: plan", () => {
 
   it("refuses when the strain is already in the target tier (no duplicate product)", async () => {
     store.others.push({ id: "prod_2", title: "Gelato", handle: "classic-gelato", categories: [{ id: "pcat_cla" }], variants: [] })
-    await assert.rejects(planTierSwitch(container(store), "prod_1", "classic"), /already in Classic/)
+    await assert.rejects(planTierSwitch(container(store), "prod_1", "classic"), (e: any) =>
+      /already a "Gelato" in Classic/.test(e.message) && e.status === 409 && e.existing?.id === "prod_2")
   })
 
   it("refuses when another product has the new SKU", async () => {
