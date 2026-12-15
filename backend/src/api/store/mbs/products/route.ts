@@ -240,7 +240,7 @@ export const GET = async (req: MedusaRequest, res: MedusaResponse) => {
   if (!handleParam && statusParam === "published") {
     try {
       const key = indexView ? "index" : `full:${[...groupIds].sort().join(",") || "default"}`
-      const products = await cachedCatalog(key, await catalogFingerprint(req.scope), build)
+      const products = await cachedCatalog(key, await catalogFingerprint(req.scope), build, req.scope)
       body = await catalogBodyWithStock(req.scope, products)
     } catch (e: any) {
       console.warn(`[catalog-cache] serving uncached: ${e?.message ?? e}`)

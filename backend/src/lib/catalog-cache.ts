@@ -24,18 +24,50 @@ import { ContainerRegistrationKeys } from "@medusajs/framework/utils"
  *
  * Concurrent requests for the same entry share one build (single flight).
  * Callers fall back to the uncached query if anything here throws.
+ *
+ * Stale-while-revalidate (owner, 2026-12-14: "website speed slowed again").
+ * A build now takes ~4s (355 products), and with light traffic spread over
+ * several pricing keys the 10-minute expiry or a catalog edit was hit by
+ * about 1 catalog visit in 4, which then waited 4–8s. Now:
+ *   - A stale entry (catalog changed, or older than MAX_AGE_MS) is still
+ *     served while a fresh one builds in the background; the change shows
+ *     a few seconds later. Stock stays live (overlaid per response), and
+ *     carts / checkout price through Medusa, never through this cache.
+ *   - Only an entry never built, or older than HARD_MAX_MS (a warmer that
+ *     stopped), makes the caller wait.
+ *   - A warmer (every WARM_EVERY_MS) rebuilds entries used in the last
+ *     IDLE_MS whose catalog changed or that are near MAX_AGE_MS, one at a
+ *     time, so visitors rarely even see a stale one.
+ *   - A failed background build keeps the last good entry and is retried
+ *     on the next request or warm tick.
  */
 
 const FP_TTL_MS = 5_000
 const STOCK_TTL_MS = 2_000
 const MAX_AGE_MS = 10 * 60_000
+const HARD_MAX_MS = 60 * 60_000
+const WARM_EVERY_MS = 30_000
+const IDLE_MS = 6 * 60 * 60_000
 
 type Level = { stocked_quantity: number; reserved_quantity: number }
 
 let tables: Promise<string[]> | null = null
 let fp: { at: number; value: Promise<string> } | null = null
 let stock: { at: number; value: Promise<Map<string, Level[]>> } | null = null
-const entries = new Map<string, { fp: string; at: number; products: Promise<any[]> }>()
+type Entry = {
+  /** Fingerprint and start time of the build that made `products`. */
+  fp: string
+  at: number
+  products: any[] | null
+  pending: Promise<any[]> | null
+  /** The latest caller's build (same pricing for every caller of a key). */
+  build: () => Promise<any[]>
+  usedAt: number
+}
+const entries = new Map<string, Entry>()
+let warmScope: any = null
+let warmer: ReturnType<typeof setInterval> | null = null
+let warming = false
 
 function pgOf(scope: any) {
   return scope.resolve(ContainerRegistrationKeys.PG_CONNECTION)
@@ -75,21 +107,90 @@ export async function catalogFingerprint(scope: any): Promise<string> {
   return value
 }
 
-/** The cached products for this key, built with `build` when the catalog
- *  changed or the entry is older than MAX_AGE_MS. Treat the result as
- *  shared: only `respondWithStock` may change it. */
-export async function cachedCatalog(key: string, fingerprint: string, build: () => Promise<any[]>): Promise<any[]> {
+/** The cached products for this key. Fresh ones are returned as they are;
+ *  stale ones too, while a rebuild runs in the background. Treat the result
+ *  as shared: only `catalogBodyWithStock` may change it. */
+export async function cachedCatalog(key: string, fingerprint: string, build: () => Promise<any[]>, scope?: any): Promise<any[]> {
   const now = Date.now()
-  const hit = entries.get(key)
-  if (hit && hit.fp === fingerprint && now - hit.at < MAX_AGE_MS) return hit.products
-  const reason = !hit ? "first use" : hit.fp !== fingerprint ? "catalog changed" : "max age"
-  const products = build().then((list) => {
-    console.info(`[catalog-cache] built ${key} (${reason}): ${list.length} products in ${Date.now() - now}ms`)
+  if (scope) startWarmer(scope)
+  let e = entries.get(key)
+  if (!e) {
+    e = { fp: fingerprint, at: 0, products: null, pending: null, build, usedAt: now }
+    entries.set(key, e)
+  }
+  e.build = build
+  e.usedAt = now
+  const fresh = e.fp === fingerprint && now - e.at < MAX_AGE_MS
+  if (e.products && fresh) return e.products
+  const reason = !e.products ? "first use" : e.fp !== fingerprint ? "catalog changed" : "max age"
+  const pending = refresh(key, e, fingerprint, reason)
+  if (e.products && now - e.at < HARD_MAX_MS) {
+    pending.catch(() => {}) // logged in refresh; the last good entry stays
+    return e.products
+  }
+  return pending
+}
+
+/** One build per entry at a time; the result replaces the entry only when
+ *  it succeeds. */
+function refresh(key: string, e: Entry, fingerprint: string, reason: string): Promise<any[]> {
+  if (e.pending) return e.pending
+  const started = Date.now()
+  const background = !!e.products
+  const p = e.build().then((list) => {
+    e.products = list
+    e.fp = fingerprint
+    e.at = started
+    console.info(`[catalog-cache] built ${key} (${reason}${background ? ", background" : ""}): ${list.length} products in ${Date.now() - started}ms`)
     return list
-  })
-  entries.set(key, { fp: fingerprint, at: now, products })
-  products.catch(() => { if (entries.get(key)?.products === products) entries.delete(key) })
-  return products
+  }, (err) => {
+    console.warn(`[catalog-cache] build ${key} failed (${reason}): ${err?.message ?? err}`)
+    throw err
+  }).finally(() => { if (e.pending === p) e.pending = null })
+  e.pending = p
+  return p
+}
+
+function startWarmer(scope: any) {
+  warmScope = scope
+  if (warmer) return
+  warmer = setInterval(() => { void warm() }, WARM_EVERY_MS)
+  warmer.unref?.()
+}
+
+/** Rebuild, one after another, the entries visitors used lately whose
+ *  catalog changed or that expire before the next tick. */
+export async function warm(): Promise<string[]> {
+  if (warming || !warmScope) return []
+  warming = true
+  const done: string[] = []
+  try {
+    const fingerprint = await catalogFingerprint(warmScope)
+    const now = Date.now()
+    for (const [key, e] of entries) {
+      if (now - e.usedAt > IDLE_MS) { entries.delete(key); continue }
+      if (!e.products || e.pending) continue
+      const changed = e.fp !== fingerprint
+      if (!changed && Date.now() - e.at < MAX_AGE_MS - 2 * WARM_EVERY_MS) continue
+      try {
+        await refresh(key, e, fingerprint, changed ? "warm, catalog changed" : "warm, max age")
+        done.push(key)
+      } catch { /* logged; retried next tick */ }
+    }
+  } catch (err: any) {
+    console.warn(`[catalog-cache] warm failed: ${err?.message ?? err}`)
+  } finally {
+    warming = false
+  }
+  return done
+}
+
+/** Tests only. */
+export const __test = {
+  reset() { entries.clear(); fp = null; stock = null; tables = null; warmScope = null; if (warmer) clearInterval(warmer); warmer = null; warming = false },
+  entries,
+  setWarmScope(s: any) { warmScope = s },
+  clearFingerprint() { fp = null },
 }
 
 async function freshStock(scope: any): Promise<Map<string, Level[]>> {
