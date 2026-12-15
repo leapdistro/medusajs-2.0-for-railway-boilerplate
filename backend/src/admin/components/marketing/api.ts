@@ -47,6 +47,15 @@ export type PickerProduct = {
   colors: { swatch: string; surface: string; edge: string }; inStock: boolean; createdAt: string
 }
 
+/** GET /admin/marketing/products?view=picker: every published product plus
+ *  the categories, brands and receivings the picker filters on (all live). */
+export type PickerCatalog = {
+  products: Array<PickerProduct & { categoryIds: string[]; brand: string | null }>
+  categories: Array<{ id: string; name: string; parentId: string | null; count: number }>
+  brands: Array<{ handle: string; name: string; count: number }>
+  receivings: Array<{ id: string; invoice: string; supplier: string; date: string; productIds: string[] }>
+}
+
 export type MarketingCustomer = {
   id: string; email: string; name: string; company: string; pricingMode: string; pricingLabel: string
   state: string; businessType: string; suppressed: string | null
