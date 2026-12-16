@@ -26,6 +26,9 @@ const CustomerApproveWelcomeWidget = ({ data }: DetailWidgetProps<CustomerLite>)
   const [customer, setCustomer] = useState<CustomerLite | null>(null)
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
+  /* "… & show link": the set-password link returned to this screen only
+   * (kept in memory, gone on reload). */
+  const [shown, setShown] = useState<{ url: string; expiresAt?: string } | null>(null)
 
   const refresh = useCallback(async () => {
     if (!data?.id) return
@@ -64,7 +67,7 @@ const CustomerApproveWelcomeWidget = ({ data }: DetailWidgetProps<CustomerLite>)
   const qboPushError = customer?.metadata?.qbo_push_error as string | undefined
   const qboPushErrorAt = customer?.metadata?.qbo_push_error_at as string | undefined
 
-  const onClick = async () => {
+  const onClick = async (showLink = false) => {
     if (justSent) {
       const sec = Math.round((Date.now() - welcomedAtDate!.getTime()) / 1000)
       const ok = window.confirm(
@@ -79,8 +82,12 @@ const CustomerApproveWelcomeWidget = ({ data }: DetailWidgetProps<CustomerLite>)
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
+        body: JSON.stringify({ showLink }),
       })
       const json = await res.json()
+      if (typeof json?.setupUrl === "string") {
+        setShown({ url: json.setupUrl, expiresAt: json.linkExpiresAt })
+      }
       if (!res.ok || !json?.ok) {
         toast.error(json?.message ?? `Failed (${res.status})`)
         // The group may have been attached before the email failed.
@@ -216,14 +223,66 @@ const CustomerApproveWelcomeWidget = ({ data }: DetailWidgetProps<CustomerLite>)
             </Text>
           ) : null}
         </div>
-        <Button
-          variant={inApproved ? "secondary" : "primary"}
-          onClick={onClick}
-          isLoading={busy}
-        >
-          {label}
-        </Button>
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6 }}>
+          <Button
+            variant={inApproved ? "secondary" : "primary"}
+            onClick={() => onClick(false)}
+            isLoading={busy}
+          >
+            {label}
+          </Button>
+          <Button
+            variant="transparent"
+            size="small"
+            onClick={() => {
+              const ok = window.confirm(
+                "This emails the buyer a new set-password link and also shows it here. " +
+                "Any earlier link stops working, and whoever opens this one first sets the password. Continue?"
+              )
+              if (ok) onClick(true)
+            }}
+            disabled={busy}
+          >
+            {inApproved ? "Resend & show link" : "Approve, send & show link"}
+          </Button>
+        </div>
       </div>
+
+      {shown ? (
+        <div className="px-6 py-4" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <Text size="small" weight="plus">Set-password link</Text>
+          <Text
+            size="small"
+            className="text-ui-fg-subtle"
+            style={{ wordBreak: "break-all", userSelect: "all", fontFamily: "monospace" }}
+          >
+            {shown.url}
+          </Text>
+          <Text size="xsmall" className="text-ui-fg-muted">
+            Works once{shown.expiresAt ? `, until ${fmt(shown.expiresAt)}` : ""}. Anyone with it can set this
+            buyer's password, so share it only with them. It isn't saved: copy it before leaving this page.
+          </Text>
+          <div style={{ display: "flex", gap: 8 }}>
+            <Button
+              size="small"
+              variant="secondary"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(shown.url)
+                  toast.success("Link copied")
+                } catch {
+                  toast.error("Couldn't copy: press and hold the link to copy it")
+                }
+              }}
+            >
+              Copy link
+            </Button>
+            <Button size="small" variant="transparent" onClick={() => setShown(null)}>
+              Hide
+            </Button>
+          </div>
+        </div>
+      ) : null}
 
       {/* QBO sync state — persistent panel that survives page reloads.
         * Three states: failed (red), synced (green), neither (hidden). */}

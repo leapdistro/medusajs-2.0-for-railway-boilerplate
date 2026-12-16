@@ -17,6 +17,11 @@ const APPROVED_GROUP_NAME = (process.env.APPROVED_GROUP_NAME || "approved").toLo
  * "Last sent" timestamp + flip its label between "Approve & Send Welcome"
  * and "Resend Welcome Email".
  *
+ * Body `{ showLink: true }` (owner, 2026-12-16: "I need their set-password
+ * link so I can set it up for them") also returns the link as `setupUrl`,
+ * so the admin can open or pass it on. The email still goes out; whoever
+ * opens the link first sets the password. Never logged.
+ *
  * Replaces the customer-group.customers_attached event subscription that
  * never fired — admin UI's group-add operation doesn't emit a high-level
  * event, so we expose this explicit endpoint instead. Wired to a custom
@@ -29,6 +34,7 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
     return res.status(400).json({ ok: false, message: "Missing customer id" })
   }
 
+  const showLink = (req.body as any)?.showLink === true
   const customerService: any = req.scope.resolve(Modules.CUSTOMER)
 
   // Pull the customer with their groups so we can check membership.
@@ -94,11 +100,15 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
     logger.warn(`[approve-and-welcome] could not create welcome link for ${customer.email}: ${e?.message}`)
     return res.status(500).json({ ok: false, message: `Could not create the welcome link: ${e?.message ?? "unknown error"}`, groupAttached })
   }
+  const setupUrl = showLink ? link.url : undefined
   if (!link.emailSent) {
     return res.status(500).json({
       ok: false,
       message: `${groupAttached ? "Approved, but the" : "The"} welcome email didn't send: ${link.emailError ?? "unknown error"}`,
       groupAttached,
+      // The link itself works; with showLink the admin can still use it.
+      setupUrl,
+      linkExpiresAt: link.expiresAt,
     })
   }
 
@@ -119,6 +129,7 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
     groupAttached,
     welcomedAt,
     linkExpiresAt: link.expiresAt,
+    setupUrl,
     qbo: qboResult,
   })
 }
