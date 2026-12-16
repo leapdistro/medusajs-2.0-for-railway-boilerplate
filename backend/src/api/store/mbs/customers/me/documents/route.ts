@@ -130,6 +130,13 @@ export const POST = async (req: MedusaRequest, res: MedusaResponse) => {
         [keys.url]: uploadedUrl,
         [keys.filename]: file.originalname,
         [keys.uploadedAt]: nowIso,
+        /* The apply form, the admin Application docs panel and the QBO
+         * push know the certificate as license_doc_*; until 2026-12-16
+         * an /account upload only set resale_doc_* and admin kept
+         * showing the signup file. Write both. */
+        ...(kind === "resale"
+          ? { license_doc_url: uploadedUrl, license_doc_filename: file.originalname, license_doc_uploaded_at: nowIso }
+          : {}),
         documents_updated_at: nowIso,
       },
     })

@@ -73,7 +73,11 @@ const DocCard = ({ label, url }: { label: string; url: string }) => {
 const CustomerApplicationDocsWidget = ({ data }: DetailWidgetProps<CustomerLite>) => {
   const meta = data?.metadata ?? {}
   const einUrl = typeof meta.ein_doc_url === "string" ? meta.ein_doc_url : ""
-  const licenseUrl = typeof meta.license_doc_url === "string" ? meta.license_doc_url : ""
+  /* resale_doc_url is set only by /account uploads, so it's the newer
+   * file whenever both exist (license_doc_url = the signup upload). */
+  const licenseUrl = typeof meta.resale_doc_url === "string" && meta.resale_doc_url
+    ? meta.resale_doc_url
+    : typeof meta.license_doc_url === "string" ? meta.license_doc_url : ""
 
   /* Live state for the business type dropdown. Seeded from the
    * customer's stamped metadata, mutated locally on Select change so

@@ -75,7 +75,8 @@ export async function pushCustomerToQbo(
   const existingEinAtt     = String(meta.qbo_ein_attachment_id ?? "")  || null
   const existingLicenseAtt = String(meta.qbo_license_attachment_id ?? "") || null
   const einDocUrl          = String(meta.ein_doc_url ?? "")            || null
-  const licenseDocUrl      = String(meta.license_doc_url ?? "")        || null
+  // resale_doc_url = the buyer's /account upload, newer than the signup file.
+  const licenseDocUrl      = String(meta.resale_doc_url || meta.license_doc_url || "") || null
 
   /* Idempotent: skip the whole push if customer is already synced AND
    * both attachments are uploaded (or both source URLs are missing). */
