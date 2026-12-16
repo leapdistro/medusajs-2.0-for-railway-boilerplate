@@ -531,6 +531,31 @@ export async function uploadCustomerAttachment(
   return { id: String(att.Id), fileName: String(att.FileName ?? args.fileName) }
 }
 
+/**
+ * Deletes one Attachable (an EIN / resale certificate file we attached to a
+ * Customer). Only ever called with an id we stamped on customer.metadata
+ * ourselves. A file already gone in QBO counts as deleted.
+ */
+export async function deleteAttachable(
+  qbo: QboService,
+  connection: QboConnectionRow,
+  attachableId: string,
+): Promise<void> {
+  const fresh = await ensureFreshAccessToken(qbo, connection)
+  let current: any
+  try {
+    current = (await qboFetch(fresh, `/attachable/${encodeURIComponent(attachableId)}?minorversion=73`))?.Attachable
+  } catch (e: any) {
+    if (/\b(400|404)\b/.test(String(e?.message)) && /not found|Object Not Found|6240|610/i.test(String(e?.message))) return
+    throw e
+  }
+  if (!current?.Id) return
+  await qboFetch(fresh, `/attachable?operation=delete&minorversion=73`, {
+    method: "POST",
+    body: JSON.stringify({ Id: current.Id, SyncToken: current.SyncToken }),
+  })
+}
+
 function contentTypeFromUrl(url: string): string | null {
   const ext = url.split("?")[0].split(".").pop()?.toLowerCase() ?? ""
   const map: Record<string, string> = {

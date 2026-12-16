@@ -1,7 +1,7 @@
 import type { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 import { ContainerRegistrationKeys, Modules } from "@medusajs/framework/utils"
 import { updateQboCustomer } from "../../../../../lib/qbo-api"
-import { pushCustomerToQbo } from "../../../../../lib/customer-to-qbo"
+import { pushCustomerToQbo, replaceChangedDocuments } from "../../../../../lib/customer-to-qbo"
 import { QBO_CONNECTION_MODULE } from "../../../../../modules/qbo-connection"
 
 /**
@@ -144,14 +144,27 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
     /* Clear pending flag + stamp last-synced. Use null (not delete) so
      * Medusa v2's metadata-merge stores the null and downstream reads
      * see it — same pattern as pricing-mode + payment-terms routes. */
-    const nextMeta = { ...meta }
+    /* Documents the buyer replaced on /account: attach the new file and
+     * remove the old one (owner, 2026-12-16). Never fails the push. */
+    const docs = await replaceChangedDocuments(qbo, conn, qboCustomerId, meta, {
+      info: (m) => logger.info(m),
+      warn: (m) => logger.warn(m),
+    }).catch((e: any) => ({ patch: {}, replaced: [] as string[], warnings: [`Documents not sent: ${e?.message ?? e}`] }))
+
+    const nextMeta = { ...meta, ...docs.patch }
     nextMeta.qbo_sync_pending = false
     nextMeta.qbo_sync_pending_at = null
     nextMeta.qbo_last_synced_at = new Date().toISOString()
     await customerService.updateCustomers(customer.id, { metadata: nextMeta })
 
     logger.info(`[push-qbo-updates] ${customer.email} → QBO Customer ${result.id} (${result.displayName})`)
-    return res.json({ ok: true, qboCustomerId: result.id, displayName: result.displayName })
+    return res.json({
+      ok: true,
+      qboCustomerId: result.id,
+      displayName: result.displayName,
+      documentsReplaced: docs.replaced,
+      documentWarnings: docs.warnings,
+    })
   } catch (e: any) {
     logger.error(`[push-qbo-updates] ${customer.email}: ${e?.message}`)
     return res.status(502).json({ ok: false, message: e?.message ?? "QBO update failed" })

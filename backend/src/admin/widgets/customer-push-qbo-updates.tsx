@@ -1,6 +1,7 @@
 import { defineWidgetConfig } from "@medusajs/admin-sdk"
 import { DetailWidgetProps } from "@medusajs/framework/types"
 import { Button, Container, Heading, Text, toast } from "@medusajs/ui"
+import { DOC_KINDS, documentNeedsPush } from "../../lib/qbo-doc-state"
 import { useCallback, useEffect, useState } from "react"
 
 type CustomerLite = {
@@ -58,7 +59,12 @@ const CustomerPushQboUpdatesWidget = ({ data }: DetailWidgetProps<CustomerLite>)
    * branches on qbo_customer_id (find-or-create when missing, sparse
    * update when present), so the operator can always hit "Push" to
    * make QBO match the current /account state. */
-  if (!isPending) return null
+  /* A document the buyer replaced that QuickBooks doesn't have yet keeps
+   * the panel up even after the pending flag was cleared. */
+  const staleDocs = !qboCustomerId ? [] : (["ein", "license"] as const)
+    .filter((k) => documentNeedsPush(meta, k))
+    .map((k) => DOC_KINDS[k].label)
+  if (!isPending && staleDocs.length === 0) return null
 
   /* Shared runner — both Push (writes to QBO + clears flag) and Clear
    * (only clears the flag, no QBO touch) hit a per-customer endpoint
@@ -90,7 +96,12 @@ const CustomerPushQboUpdatesWidget = ({ data }: DetailWidgetProps<CustomerLite>)
   const onPush = () =>
     runAction(
       "push-qbo-updates",
-      (json) => `Pushed updates to QBO Customer ${json.qboCustomerId ?? qboCustomerId}`,
+      (json) => {
+        for (const w of (json.documentWarnings ?? []) as string[]) toast.warning(w)
+        const docs = (json.documentsReplaced ?? []) as string[]
+        return `Pushed updates to QBO Customer ${json.qboCustomerId ?? qboCustomerId}`
+          + (docs.length ? ` · replaced ${docs.join(" and ").toLowerCase()}` : "")
+      },
       "Push failed",
     )
   const onClear = () =>
@@ -112,9 +123,11 @@ const CustomerPushQboUpdatesWidget = ({ data }: DetailWidgetProps<CustomerLite>)
       <div className="px-6 py-4">
         <Heading level="h2">QuickBooks Sync</Heading>
         <Text size="small" className="text-ui-fg-subtle">
-          This buyer changed their profile, business info, or address since the last QBO push.
+          {isPending
+            ? "This buyer changed their profile, business info, or address since the last QBO push."
+            : `This buyer uploaded a new ${staleDocs.join(" and ").toLowerCase()} that QuickBooks doesn't have yet.`}
           {pendingLabel ? ` First pending change: ${pendingLabel}.` : ""} Click below to push
-          name / phone / company / address / EIN / license to QBO
+          name / phone / company / address / EIN / license{staleDocs.length ? ` and the new ${staleDocs.join(" and ").toLowerCase()} (the old file is removed)` : ""} to QBO
           {qboCustomerId ? (
             <>
               {" "}Customer{" "}

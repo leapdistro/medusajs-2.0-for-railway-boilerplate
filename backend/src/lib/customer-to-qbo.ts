@@ -1,6 +1,7 @@
 import { Modules } from "@medusajs/framework/utils"
-import { findOrCreateCustomer, findQboTermIdByName, uploadCustomerAttachment } from "./qbo-api"
+import { deleteAttachable, findOrCreateCustomer, findQboTermIdByName, uploadCustomerAttachment } from "./qbo-api"
 import { QBO_CONNECTION_MODULE } from "../modules/qbo-connection"
+import { DOC_KINDS, documentNeedsPush, type DocKind } from "./qbo-doc-state"
 
 /**
  * Push a Medusa customer to QBO — find-or-create the Customer record,
@@ -186,6 +187,10 @@ export async function pushCustomerToQbo(
       qbo_customer_id: qboCustomerId,
       ...(einAttachmentId     ? { qbo_ein_attachment_id: einAttachmentId }         : {}),
       ...(licenseAttachmentId ? { qbo_license_attachment_id: licenseAttachmentId } : {}),
+      /* Which file each attachment holds, so Push Updates can tell when the
+       * buyer has replaced it (replaceChangedDocuments). */
+      ...(einAttachmentId && !existingEinAtt ? { qbo_ein_attachment_url: einDocUrl } : {}),
+      ...(licenseAttachmentId && !existingLicenseAtt ? { qbo_license_attachment_url: licenseDocUrl } : {}),
       ...(allAttachmentsDone  ? { qbo_attachments_pushed_at: new Date().toISOString() } : {}),
       qbo_pushed_at: new Date().toISOString(),
       /* Clear any prior error — the push succeeded. null, not delete:
@@ -215,4 +220,61 @@ export async function pushCustomerToQbo(
     logger.warn(`[push-customer-to-qbo] failed for ${customer.email}: ${message}`)
     return { state: "error", message }
   }
+}
+
+/* ─── Replaced documents (Push Updates) ─── */
+
+/**
+ * Push Updates: attaches each document the buyer has replaced (or that
+ * never made it to QBO) to the linked QBO Customer, then deletes the old
+ * attachment we made (owner, 2026-12-16: "replace the old file"). Upload
+ * first, delete second, so a failure never leaves the customer with no
+ * file. Returns the metadata to merge and what happened.
+ */
+export async function replaceChangedDocuments(
+  qbo: any,
+  conn: any,
+  qboCustomerId: string,
+  meta: Record<string, any>,
+  logger: { info: (m: string) => void; warn: (m: string) => void },
+): Promise<{ patch: Record<string, any>; replaced: string[]; warnings: string[] }> {
+  const patch: Record<string, any> = {}
+  const replaced: string[] = []
+  const warnings: string[] = []
+  const slug = String(meta.business_name ?? qboCustomerId).toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").slice(0, 40) || "customer"
+
+  for (const kind of ["ein", "license"] as DocKind[]) {
+    if (!documentNeedsPush(meta, kind)) continue
+    const k = DOC_KINDS[kind]
+    const url = k.current(meta)!
+    const oldId = meta[k.idKey] ? String(meta[k.idKey]) : null
+    let newId: string
+    try {
+      const r = await uploadCustomerAttachment(qbo, conn, {
+        customerId: qboCustomerId,
+        sourceUrl: url,
+        fileName: `${k.filePrefix}-${slug}${fileExt(url)}`,
+        note: `${k.label}, updated by the buyer ${new Date().toISOString().slice(0, 10)}`,
+      })
+      newId = r.id
+    } catch (e: any) {
+      logger.warn(`[qbo-docs] ${kind} upload failed for QBO customer ${qboCustomerId}: ${e?.message}`)
+      warnings.push(`${k.label} couldn't be sent to QuickBooks: ${e?.message ?? "unknown error"}`)
+      continue
+    }
+    patch[k.idKey] = newId
+    patch[k.urlKey] = url
+    replaced.push(k.label)
+    if (oldId && oldId !== newId) {
+      try {
+        await deleteAttachable(qbo, conn, oldId)
+      } catch (e: any) {
+        logger.warn(`[qbo-docs] old ${kind} attachment ${oldId} not deleted: ${e?.message}`)
+        warnings.push(`New ${k.label.toLowerCase()} attached, but the old one couldn't be removed in QuickBooks; delete it there by hand.`)
+      }
+    }
+  }
+  if (replaced.length) patch.qbo_attachments_pushed_at = new Date().toISOString()
+  return { patch, replaced, warnings }
 }
