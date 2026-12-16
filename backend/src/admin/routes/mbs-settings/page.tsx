@@ -6,6 +6,7 @@ import { PriceLevelForm } from "../../components/price-level-form"
 import { ShippingRatesForm } from "../../components/shipping-rates-form"
 import { MessageSignatureForm } from "../../components/message-signature-form"
 import { formatGrams } from "../../../lib/label-weight"
+import { CartIdeasSettingsForm } from "../../components/cart-ideas-settings"
 
 /* Inline gear SVG so we don't need to depend on @medusajs/icons. Sized
  * 20x20 to match the admin sidebar's other icons. */
@@ -56,6 +57,7 @@ const TABS = [
   /* Owner Stores' Packaging Planner: packaging cost per label weight +
    * default usable grams per QP. Sizes come from the Labels tab. */
   { id: "packaging_planner",       label: "Packaging Planner"       },
+  { id: "cart_ideas",              label: "Cart ideas"              },
 ] as const
 type TabId = typeof TABS[number]["id"]
 
@@ -176,6 +178,10 @@ const MbsSettingsPage = () => {
             )}
             {tab === "packaging_planner" && (
               <PackagingPlannerForm rows={rows} onSaved={onSaved} />
+            )}
+            {tab === "cart_ideas" && (
+              <CartIdeasSettingsForm value={rows["cart_ideas"]?.value}
+                onSave={async (v) => onSaved(await saveSetting("cart_ideas", v, "Cart page \"Ideas for your store\": on/off, tabs, ideas per tab, products and categories never suggested."))} />
             )}
             {tab === "standalone_coas" && (
               <StandaloneCoasForm row={currentRow} onSaved={onSaved} />

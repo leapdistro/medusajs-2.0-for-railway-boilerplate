@@ -49,7 +49,7 @@ const HARD_MAX_MS = 60 * 60_000
 const WARM_EVERY_MS = 30_000
 const IDLE_MS = 6 * 60 * 60_000
 
-type Level = { stocked_quantity: number; reserved_quantity: number }
+export type Level = { stocked_quantity: number; reserved_quantity: number }
 
 let tables: Promise<string[]> | null = null
 let fp: { at: number; value: Promise<string> } | null = null
@@ -213,6 +213,12 @@ async function freshStock(scope: any): Promise<Map<string, Level[]>> {
   stock = { at: now, value }
   value.catch(() => { if (stock?.value === value) stock = null })
   return value
+}
+
+/** Stock per inventory item, read fresh (shared for a moment). For callers
+ *  that read cached products without changing them (cart ideas). */
+export function currentStock(scope: any): Promise<Map<string, Level[]>> {
+  return freshStock(scope)
 }
 
 /** Serialize the cached products with stock read now. The overlay and the

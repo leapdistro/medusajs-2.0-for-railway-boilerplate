@@ -82,6 +82,7 @@ const LABELS: Record<string, string> = {
   productMeta: "Product card line",
   potencyUnit: "Potency unit",
   productNoun: "Product noun",
+  suggestionLine: "Cart idea line",
   railSameSub: "Same-line section subtitle",
   railLevelUpSub: "Level-up section subtitle",
   railExpandSub: "Other-categories section subtitle",
@@ -616,6 +617,7 @@ const CategoryStorefrontDisplayWidget = ({ data }: DetailWidgetProps<AdminProduc
           </div>
           {text("potencyUnit", { placeholder: "%", hint: "Unit of the cannabinoid figures on products, e.g. mg (per gummy). Blank: %." })}
           {text("productNoun", { placeholder: (top?.name ?? data.name).toLowerCase(), hint: "What one of these products is called, plural: strains, gummies, pre-rolls. Product pages title their sections with it (\"More Rainbow gummies\")." })}
+          {!data.parent_category_id && text("suggestionLine", { placeholder: "Something you don't carry yet", hint: "On the cart's \"Ideas for your store\", a store that has never bought from this category may see one of its products with this line under it, e.g. \"An easy add-on at the register\". Blank: \"Something you don't carry yet\"." })}
           {text("railSameSub", { hint: "Line under \"More …\" on product pages. Blank: no line." })}
           {text("railLevelUpSub", { hint: "Line under \"Add more tiers\" (tiered products only). Blank: no line." })}
           {text("railExpandSub", { hint: "Line under \"Expand your categories\". Blank: no line." })}
