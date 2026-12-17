@@ -15,7 +15,9 @@ const STOREFRONT_URL = process.env.STOREFRONT_URL || "https://hempmbs.com"
  * path has `labels` on.
  *
  * GET  ?productIds=a,b&unit=QP → { format, printable: { [productId]: boolean } }
- * POST { productId, unit }     → { url } (a storefront link valid for 30 minutes)
+ * POST { productId, unit, copies? } → { url } (a storefront link valid for 30 minutes;
+ *   copies = that many labels in one print job, one per page, max 500: the
+ *   pre-pack panel's "Print 20")
  */
 
 async function resolve(req: MedusaRequest, productIds: string[], unitRaw: string) {
@@ -59,7 +61,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
 }
 
 export async function POST(req: MedusaRequest, res: MedusaResponse) {
-  const body = (req.body ?? {}) as { productId?: string; unit?: string }
+  const body = (req.body ?? {}) as { productId?: string; unit?: string; copies?: unknown }
   const productId = String(body.productId ?? "")
   const unit = String(body.unit ?? "")
   if (!productId || !unit.trim()) return res.status(400).json({ error: "productId and unit are required" })
@@ -72,6 +74,8 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
 
   const token = labelToken(product.handle, String(format.id))
   if (!token) return res.status(500).json({ error: "Label links aren't set up on this server (JWT_SECRET missing)" })
-  const url = `${STOREFRONT_URL}/labels/${encodeURIComponent(product.handle)}/${encodeURIComponent(String(format.id))}?t=${encodeURIComponent(token)}`
+  const n = Number(body.copies)
+  const copies = Number.isInteger(n) && n > 1 ? `&copies=${Math.min(500, n)}` : ""
+  const url = `${STOREFRONT_URL}/labels/${encodeURIComponent(product.handle)}/${encodeURIComponent(String(format.id))}?t=${encodeURIComponent(token)}${copies}`
   return res.json({ url })
 }

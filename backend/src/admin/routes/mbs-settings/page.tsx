@@ -1001,7 +1001,7 @@ const PackagingPlannerForm = ({ rows, onSaved }: { rows: Record<string, SettingR
 
 /* ─────────────────────── Pre-packed flower ─────────────────────── */
 /**
- * prepack : { fees: { <label format id>: number } }
+ * prepack : { fees: { <label format id>: number }, costs: { <label format id>: number } }
  *
  * The fee a buyer pays per pack when they have a QP / ½ LB / LB pre-packed
  * (lib/prepack.ts; who can is the customer page's "Pre-packed flower"
@@ -1015,33 +1015,47 @@ const PrepackForm = ({ rows, onSaved }: { rows: Record<string, SettingRow>; onSa
     .filter((f) => !f.archived)
     .map((f) => ({ ...f, grams: formatGrams(f) }))
     .filter((f) => f.grams != null && f.grams > 0)
-  const saved = rows["prepack"]?.value as { fees?: Record<string, number> } | undefined
+  const saved = rows["prepack"]?.value as { fees?: Record<string, number>; costs?: Record<string, number> } | undefined
   const [fees, setFees] = useState<Record<string, string>>({})
+  /* Our cost per pack (jar / bag + label): Analytics' packing profit (owner,
+   * 2026-12-17). Internal only; buyers never see it. Blank = not set. */
+  const [costs, setCosts] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
   useEffect(() => {
-    const next: Record<string, string> = {}
+    const nextFees: Record<string, string> = {}
+    const nextCosts: Record<string, string> = {}
     for (const s of sizes) {
       const v = saved?.fees?.[s.id] ?? DEFAULT_FEES_BY_GRAMS[String(s.grams)]
-      next[s.id] = v == null ? "" : String(v)
+      nextFees[s.id] = v == null ? "" : String(v)
+      const c = saved?.costs?.[s.id]
+      nextCosts[s.id] = c == null ? "" : String(c)
     }
-    setFees(next)
+    setFees(nextFees)
+    setCosts(nextCosts)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows])
 
+  const money = (n: number) => `$${n.toFixed(2)}`
   const save = async () => {
-    const out: Record<string, number> = {}
+    const outFees: Record<string, number> = {}
+    const outCosts: Record<string, number> = {}
     for (const s of sizes) {
       const raw = (fees[s.id] ?? "").trim()
-      const c = raw === "" ? 0 : Number(raw)
-      if (!Number.isFinite(c) || c < 0) { toast.error(`The fee for ${s.label} must be 0 or more`); return }
-      out[s.id] = Math.round(c * 100) / 100
+      const f = raw === "" ? 0 : Number(raw)
+      if (!Number.isFinite(f) || f < 0) { toast.error(`The fee for ${s.label} must be 0 or more`); return }
+      outFees[s.id] = Math.round(f * 100) / 100
+      const rawC = (costs[s.id] ?? "").trim()
+      if (rawC === "") continue
+      const c = Number(rawC)
+      if (!Number.isFinite(c) || c < 0) { toast.error(`Our cost for ${s.label} must be 0 or more`); return }
+      outCosts[s.id] = Math.round(c * 100) / 100
     }
     setSaving(true)
     try {
-      const next = await saveSetting("prepack", { fees: out },
-        "Pre-packed flower: packing fee per pack, by label size. Added to the flower line's price; QuickBooks shows it as a Pre-pack service line.")
+      const next = await saveSetting("prepack", { fees: outFees, costs: outCosts },
+        "Pre-packed flower: packing fee per pack (added to the flower price; QuickBooks shows it as a Pre-pack service line) and our cost per pack (Analytics only), by label size.")
       onSaved(next)
-      toast.success("Pre-pack fees saved. Carts pick them up on their next view.")
+      toast.success("Pre-pack settings saved. Carts pick up new fees on their next view.")
     } catch (e: any) {
       toast.error(e?.message ?? "Save failed")
     } finally {
@@ -1049,32 +1063,51 @@ const PrepackForm = ({ rows, onSaved }: { rows: Record<string, SettingRow>; onSa
     }
   }
 
+  const grid = { display: "grid", gridTemplateColumns: "64px 128px 128px 1fr", gap: 12, alignItems: "center" } as const
   return (
-    <div className="flex flex-col gap-5 max-w-xl">
+    /* Inline layout: the admin stylesheet only has the Tailwind classes Medusa's own screens use. */
+    <div style={{ display: "flex", flexDirection: "column", gap: 20, maxWidth: 640 }}>
       <Text size="small" className="text-ui-fg-subtle">
-        What a buyer pays per pack when they order a QP, ½ LB or LB pre-packed. It&apos;s added to the flower
+        The fee is what a buyer pays per pack when they order a QP, ½ LB or LB pre-packed. It&apos;s added to the flower
         price (the buyer sees one price and its $/g); QuickBooks gets it as a separate &ldquo;Pre-pack service&rdquo; line.
+        Our cost is what a pack costs us (jar or bag + label). Buyers never see it; Analytics uses it for the packing profit.
         Switch buyers on from their customer page. Packs are split from the size&apos;s full weight (113 g in a QP,
         227 g in a ½ LB, 454 g in a LB); what the packs don&apos;t use ships in a labelled bag.
       </Text>
       {!saved && (
         <Text size="small" className="text-ui-fg-muted">Not saved yet: these starting fees apply until you save.</Text>
       )}
-      <div className="flex flex-col gap-2">
-        <Label size="xsmall" weight="plus">Fee per pack</Label>
-        {sizes.length === 0 && (
+      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        {sizes.length === 0 ? (
           <Text size="small" className="text-ui-fg-subtle">No gram-weight label sizes yet. Add them in the Labels tab.</Text>
-        )}
-        {sizes.map((s) => (
-          <div key={s.id} className="flex items-center gap-3">
-            <Text size="small" className="w-16">{s.label}</Text>
-            <Input type="number" min={0} step="0.01" placeholder="0.00" value={fees[s.id] ?? ""}
-              onChange={(e) => setFees((p) => ({ ...p, [s.id]: e.target.value }))} className="w-32" />
+        ) : (
+          <div style={grid}>
+            <Label size="xsmall" weight="plus">Size</Label>
+            <Label size="xsmall" weight="plus">Fee per pack</Label>
+            <Label size="xsmall" weight="plus">Our cost</Label>
+            <Label size="xsmall" weight="plus">We make</Label>
           </div>
-        ))}
+        )}
+        {sizes.map((s) => {
+          const f = Number(fees[s.id])
+          const c = (costs[s.id] ?? "").trim() === "" ? null : Number(costs[s.id])
+          const made = c != null && Number.isFinite(f) && Number.isFinite(c) ? f - c : null
+          return (
+            <div key={s.id} style={grid}>
+              <Text size="small">{s.label}</Text>
+              <Input type="number" min={0} step="0.01" placeholder="0.00" value={fees[s.id] ?? ""}
+                onChange={(e) => setFees((p) => ({ ...p, [s.id]: e.target.value }))} />
+              <Input type="number" min={0} step="0.01" placeholder="Not set" value={costs[s.id] ?? ""}
+                onChange={(e) => setCosts((p) => ({ ...p, [s.id]: e.target.value }))} />
+              <Text size="small" className={made == null ? "text-ui-fg-muted" : made < 0 ? "text-ui-fg-error" : "text-ui-fg-base"}>
+                {made == null ? "—" : `${made < 0 ? "−" : ""}${money(Math.abs(made))} a pack`}
+              </Text>
+            </div>
+          )
+        })}
       </div>
       <div>
-        <Button variant="primary" onClick={save} isLoading={saving}>Save pre-pack fees</Button>
+        <Button variant="primary" onClick={save} isLoading={saving}>Save pre-pack settings</Button>
       </div>
     </div>
   )

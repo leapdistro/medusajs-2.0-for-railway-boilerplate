@@ -52,15 +52,21 @@ export type PrepackMeta = {
 const round2 = (n: number) => Math.round(n * 100) / 100
 const round1 = (n: number) => Math.round(n * 10) / 10
 
-export function readPrepackFees(raw: unknown): Record<string, number> {
-  const fees: Record<string, number> = {}
-  const v = ((raw ?? {}) as Record<string, any>).fees ?? {}
+function readAmounts(raw: unknown, key: "fees" | "costs"): Record<string, number> {
+  const out: Record<string, number> = {}
+  const v = ((raw ?? {}) as Record<string, any>)[key] ?? {}
   for (const [k, c] of Object.entries(v as Record<string, unknown>)) {
+    if (c === null || c === "") continue
     const n = Number(c)
-    if (Number.isFinite(n) && n >= 0) fees[k] = round2(n)
+    if (Number.isFinite(n) && n >= 0) out[k] = round2(n)
   }
-  return fees
+  return out
 }
+/** The fee a buyer pays per pack, by label format id. */
+export const readPrepackFees = (raw: unknown) => readAmounts(raw, "fees")
+/** What a pack costs us (jar / bag + label), by label format id: Analytics'
+ *  packing profit (owner, 2026-12-17). Internal: never sent to the store. */
+export const readPrepackCosts = (raw: unknown) => readAmounts(raw, "costs")
 
 /** Gram-weight label formats (1g … 28g), in the Labels tab's order, with their fee. */
 export function prepackSizes(formatsRaw: unknown, prepackRaw: unknown): PrepackSize[] {

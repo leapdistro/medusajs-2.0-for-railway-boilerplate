@@ -23,8 +23,8 @@ const fmtG = (g: number) => `${Math.round(g * 10) / 10} g`
  * Order page → "Pre-pack" (owner, 2026-12-17): what the buyer chose when
  * they had bulk flower pre-packed (lib/prepack.ts), as the warehouse's job
  * list. One table per strain: each pack size with how many to weigh, the
- * grams, a Print labels button (the same shelf label buyers print, via a
- * 30-minute link; set the copies in the print dialog) and a Packed tick;
+ * grams, a "Print N" button (the same shelf label buyers print, via a
+ * 30-minute link, with N labels in one print job, one per page) and a Packed tick;
  * then the leftover bag(s). Ticks are saved on the order. Hidden when the
  * order has no pre-packed line.
  */
@@ -72,13 +72,12 @@ const OrderPrepackWidget = ({ data }: DetailWidgetProps<{ id: string }>) => {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ productId: line.product_id, unit: pack.id }),
+        body: JSON.stringify({ productId: line.product_id, unit: pack.id, copies: pack.count }),
       })
       const j = await r.json()
       if (!r.ok || !j?.url) throw new Error(j?.error ?? `HTTP ${r.status}`)
       if (win) win.location.href = j.url
       else window.open(j.url, "_blank")
-      toast.info(`${pack.label} label: set copies to ${pack.count} in the print dialog`)
     } catch (e: any) {
       win?.close()
       toast.error("Couldn't open the label: " + (e?.message ?? "unknown"))

@@ -32,6 +32,8 @@ import { loadCategoryTree } from "./category-tree"
 import { queryAll } from "./qbo-api"
 import { PRICE_LEVEL_LABELS, type PriceLevel } from "./price-levels"
 import { QBO_CONNECTION_MODULE } from "../modules/qbo-connection"
+import { MBS_SETTINGS_MODULE } from "../modules/mbs-settings"
+import { PREPACK_SETTINGS_KEY, readPrepackCosts, readPrepackMeta } from "./prepack"
 
 export type Bucket = "day" | "week" | "month"
 
@@ -108,6 +110,8 @@ export async function analyticsReport(scope: any, args: { from: string; to: stri
         "items.variant_id", "items.product_id", "items.product_title", "items.variant_title", "items.variant_sku",
         "items.detail.quantity", "items.detail.unit_price",
         "items.detail.fulfilled_quantity", "items.detail.return_received_quantity",
+        /* metadata.prepack: pre-packed lines (lib/prepack.ts). */
+        "items.metadata",
       ],
       filters: { created_at: { $lt: toTs.toISOString() } },
       pagination: { skip, take: 200, order: { created_at: "ASC" } },
@@ -246,6 +250,20 @@ export async function analyticsReport(scope: any, args: { from: string; to: stri
   const missingCost = new Map<string, { product: string; sku: string | null; orders: Set<number>; revenue: number }>()
   const estimatedCost = new Map<string, { product: string; sku: string | null; orders: Set<number>; pool_units: number }>()
   const orderRows: any[] = []
+  /* Pre-packed flower (owner, 2026-12-17: "so it can be tracked on
+   * analytics"): billed pre-packed units, their packing fees, and the packs
+   * by size, against our cost per pack in MBS Settings → Pre-pack (jar /
+   * bag + label; owner chose its own field over the Packaging Planner's
+   * Owner Stores figures). Fees are part of goods above. */
+  const settingsService: any = scope.resolve(MBS_SETTINGS_MODULE)
+  const packagingCosts = readPrepackCosts(await settingsService.getSetting(PREPACK_SETTINGS_KEY).catch(() => null))
+  const pp = {
+    orders: 0, customers: new Set<string>(), lines: 0, units: 0, goods: 0, fees: 0, packs: 0, bags: 0, packaging_cost: 0,
+    costs_missing: false,
+    bySize: new Map<string, { label: string; grams: number; packs: number; fees: number }>(),
+    byCustomer: new Map<string, { name: string; orders: Set<number>; units: number; packs: number; fees: number; goods: number }>(),
+    series: new Map<string, { fees: number; packs: number; orders: number }>(),
+  }
 
   for (const o of live) {
     const { lines } = billableLines(o.items, { canceled: false })
@@ -254,10 +272,36 @@ export async function analyticsReport(scope: any, args: { from: string; to: stri
     let uncosted = false
     let estimated = false
     om.shipping = num(o.shipping_total)
+    let orderPrepacked = false
     for (const it of o.items ?? []) {
       const l = lineById.get(String(it.id))
       if (!l || l.billed <= 0) continue
       const goods = l.unitPrice * l.billed
+      const ppMeta = readPrepackMeta(it.metadata)
+      if (ppMeta) {
+        /* Same cap as the invoice: never more fee than the (edited) price. */
+        const fee = Math.min(Math.max(0, Number(ppMeta.fee_per_unit) || 0), l.unitPrice) * l.billed
+        const packs = ppMeta.packs.reduce((t, p) => t + p.count, 0) * l.billed
+        orderPrepacked = true
+        pp.lines += 1; pp.units += l.billed; pp.goods += goods; pp.fees += fee; pp.packs += packs
+        if (ppMeta.leftover_grams > 0) pp.bags += l.billed
+        for (const p of ppMeta.packs) {
+          const bs = pp.bySize.get(p.id) ?? { label: p.label, grams: p.grams, packs: 0, fees: 0 }
+          bs.packs += p.count * l.billed; bs.fees += p.fee * p.count * l.billed
+          pp.bySize.set(p.id, bs)
+          const c = packagingCosts[p.id]
+          if (c == null) pp.costs_missing = true
+          else pp.packaging_cost += c * p.count * l.billed
+        }
+        const ck = o.customer_id ?? o.email ?? "guest"
+        const pc = pp.byCustomer.get(ck) ?? { name: names.get(o.customer_id) ?? o.email ?? "Guest", orders: new Set<number>(), units: 0, packs: 0, fees: 0, goods: 0 }
+        pc.orders.add(o.display_id); pc.units += l.billed; pc.packs += packs; pc.fees += fee; pc.goods += goods
+        pp.byCustomer.set(ck, pc)
+        const sk = bucketKey(localDate(new Date(o.created_at), tz), bucket)
+        const ps = pp.series.get(sk) ?? { fees: 0, packs: 0, orders: 0 }
+        ps.fees += fee; ps.packs += packs
+        pp.series.set(sk, ps)
+      }
       const lc = lineCost.get(String(it.id)) ?? null
       const unitCost = lc ? lc.cogs : null
       const cogs = lc ? lc.cogs : 0
@@ -289,6 +333,12 @@ export async function analyticsReport(scope: any, args: { from: string; to: stri
       byProduct.set(pk, bp)
     }
     /* Discounts come off goods. */
+    if (orderPrepacked) {
+      pp.orders += 1
+      pp.customers.add(o.customer_id ?? o.email ?? "guest")
+      const ps = pp.series.get(bucketKey(localDate(new Date(o.created_at), tz), bucket))
+      if (ps) ps.orders += 1
+    }
     om.goods -= num(o.discount_total)
     om.revenue = om.goods + om.shipping
 
@@ -316,6 +366,7 @@ export async function analyticsReport(scope: any, args: { from: string; to: stri
       customer: bc.name, goods: round2(om.goods), shipping: round2(om.shipping), revenue: round2(om.revenue),
       cogs: round2(om.cogs), ...marginOf(om), cost_complete: !uncosted, cost_estimated: estimated,
       payment_status: o.metadata?.qbo_payment_status ?? null,
+      prepack: orderPrepacked,
     })
   }
 
@@ -377,6 +428,30 @@ export async function analyticsReport(scope: any, args: { from: string; to: stri
     open_balance: await openBalance(pg),
     inventory: await inventoryValuation(pg, tree),
     orders: orderRows,
+    prepack: {
+      orders: pp.orders,
+      share_of_orders_pct: live.length ? round2((pp.orders / live.length) * 100) : 0,
+      customers: pp.customers.size,
+      lines: pp.lines,
+      units: pp.units,
+      packs: pp.packs,
+      bags: pp.bags,
+      goods: round2(pp.goods),
+      fees: round2(pp.fees),
+      packaging_cost: round2(pp.packaging_cost),
+      packaging_costs_missing: pp.costs_missing,
+      packing_profit: round2(pp.fees - pp.packaging_cost),
+      by_size: [...pp.bySize.values()]
+        .sort((a, b) => a.grams - b.grams)
+        .map((b) => ({ label: b.label, packs: b.packs, fees: round2(b.fees), grams: round2(b.grams * b.packs) })),
+      top_customers: [...pp.byCustomer.values()]
+        .map((c) => ({ name: c.name, orders: c.orders.size, units: c.units, packs: c.packs, fees: round2(c.fees), goods: round2(c.goods) }))
+        .sort((a, b) => b.fees - a.fees).slice(0, 10),
+      series: bucketsBetween(fromDate, toDate, bucket).map((key) => {
+        const v = pp.series.get(key)
+        return { key, orders: v?.orders ?? 0, packs: v?.packs ?? 0, fees: round2(v?.fees ?? 0) }
+      }),
+    },
   }
 }
 

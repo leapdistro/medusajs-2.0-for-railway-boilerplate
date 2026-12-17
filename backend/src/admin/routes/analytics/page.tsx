@@ -51,7 +51,16 @@ type Report = {
     display_id: number; id: string; date: string; customer: string; goods: number; shipping: number
     revenue: number; cogs: number; gross_profit: number; margin_pct: number | null; cost_complete: boolean; cost_estimated: boolean
     payment_status: string | null
+    prepack?: boolean
   }>
+  prepack?: {
+    orders: number; share_of_orders_pct: number; customers: number; lines: number; units: number
+    packs: number; bags: number; goods: number; fees: number; packaging_cost: number
+    packaging_costs_missing: boolean; packing_profit: number
+    by_size: Array<{ label: string; packs: number; fees: number; grams: number }>
+    top_customers: Array<{ name: string; orders: number; units: number; packs: number; fees: number; goods: number }>
+    series: Array<{ key: string; orders: number; packs: number; fees: number }>
+  }
 }
 
 const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || "America/Chicago"
@@ -300,6 +309,8 @@ function Body({ report: r, prev, loading }: { report: Report; prev: Report | nul
         </Container>
       </div>
 
+      {r.prepack && <Prepack pp={r.prepack} />}
+
       <Inventory inv={r.inventory} />
 
       <Container className="flex flex-col gap-3 p-0">
@@ -307,7 +318,10 @@ function Body({ report: r, prev, loading }: { report: Report; prev: Report | nul
         <Table
           head={["Order", "Date", "Customer", "Goods", "Shipping", "COGS", "Gross profit", "Margin", "Payment"]}
           rows={[...r.orders].reverse().map((o) => [
-            <a key="o" href={`/app/orders/${o.id}`} className="text-ui-fg-interactive hover:underline">#{o.display_id}</a>,
+            <span key="o" className="inline-flex items-center gap-2">
+              <a href={`/app/orders/${o.id}`} className="text-ui-fg-interactive hover:underline">#{o.display_id}</a>
+              {o.prepack && <Badge size="2xsmall" color="orange">Pre-pack</Badge>}
+            </span>,
             fmtDay(o.date), o.customer, usd2(o.goods), usd2(o.shipping),
             !o.cost_complete ? <span key="c" title="Some lines have no cost">{usd2(o.cogs)} *</span>
               : o.cost_estimated ? <span key="c" title="Part of this order is beyond received stock; costed at the last receiving's cost">≈ {usd2(o.cogs)}</span>
@@ -445,6 +459,77 @@ function Bars({ series, bucket }: { series: Report["series"]; bucket: string }) 
   )
 }
 
+/**
+ * Pre-packed flower (owner, 2026-12-17: "so it can be tracked on
+ * analytics"): orders with a pre-packed line, the units and packs, the
+ * packing fees (part of goods above) against our cost per pack (MBS
+ * Settings → Pre-pack), by size and by customer.
+ */
+function Prepack({ pp }: { pp: NonNullable<Report["prepack"]> }) {
+  const tiles: Array<[string, string, string?]> = [
+    ["Pre-pack orders", String(pp.orders), `${pp.share_of_orders_pct}% of orders · ${pp.customers} buyer${pp.customers === 1 ? "" : "s"}`],
+    ["Units pre-packed", String(pp.units), `${pp.lines} line${pp.lines === 1 ? "" : "s"} · ${usd(pp.goods)} flower + packing`],
+    ["Packs", String(pp.packs), `${pp.bags} leftover bag${pp.bags === 1 ? "" : "s"}`],
+    ["Packing fees", usd2(pp.fees)],
+    ["Packaging cost", usd2(pp.packaging_cost), pp.packaging_costs_missing ? "Some sizes have no cost: MBS Settings → Pre-pack" : "Our cost per pack, MBS Settings → Pre-pack"],
+    ["Packing profit", usd2(pp.packing_profit), pp.fees > 0 ? pct(Math.round((pp.packing_profit / pp.fees) * 1000) / 10) + " of fees" : undefined],
+  ]
+  const maxFees = Math.max(0, ...pp.series.map((s) => s.fees))
+  return (
+    <Container className="flex flex-col gap-4 p-0">
+      <div className="flex items-baseline justify-between px-6 pt-4">
+        <Heading level="h2">Pre-packed flower</Heading>
+        <Text size="xsmall" className="text-ui-fg-muted">Fees are already in revenue above</Text>
+      </div>
+      {pp.orders === 0 ? (
+        <Text size="small" className="px-6 pb-4 text-ui-fg-muted">No pre-packed orders in this range</Text>
+      ) : (
+        <>
+          {/* Inline grid: the admin stylesheet has only the Tailwind classes Medusa's own screens use. */}
+          <div className="grid gap-2 px-6" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))" }}>
+            {tiles.map(([label, value, sub]) => (
+              <div key={label} className="rounded-md border border-ui-border-base px-3 py-2">
+                <Text size="xsmall" className="text-ui-fg-subtle">{label}</Text>
+                <Text size="large" weight="plus" className="tabular-nums">{value}</Text>
+                {sub && <Text size="xsmall" className="text-ui-fg-muted">{sub}</Text>}
+              </div>
+            ))}
+          </div>
+          {maxFees > 0 && (
+            <div className="flex flex-col gap-1 px-6">
+              <Text size="xsmall" className="text-ui-fg-subtle">Packing fees by {pp.series.length > 31 ? "period" : "day"}</Text>
+              <div className="border-b border-ui-border-base" style={{ display: "flex", alignItems: "flex-end", gap: 2, height: 64 }}>
+                {pp.series.map((s) => (
+                  <div key={s.key} style={{ flex: 1, height: "100%", display: "flex", alignItems: "flex-end" }}
+                    title={`${s.key} · ${usd2(s.fees)} · ${s.packs} packs · ${s.orders} order${s.orders === 1 ? "" : "s"}`}>
+                    <div style={{ width: "100%", height: `${(s.fees / maxFees) * 100}%`, minHeight: s.fees > 0 ? 2 : 0, background: "#F59E0B", borderRadius: "3px 3px 0 0" }} />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+            <div>
+              <Text size="small" weight="plus" className="px-6 pb-2">By pack size</Text>
+              <Table
+                head={["Size", "Packs", "Grams", "Fees"]}
+                rows={pp.by_size.map((b) => [b.label, b.packs, `${b.grams.toLocaleString("en-US")} g`, usd2(b.fees)])}
+              />
+            </div>
+            <div>
+              <Text size="small" weight="plus" className="px-6 pb-2">Buyers</Text>
+              <Table
+                head={["Customer", "Orders", "Units", "Packs", "Fees"]}
+                rows={pp.top_customers.map((c) => [c.name, c.orders, c.units, c.packs, usd2(c.fees)])}
+              />
+            </div>
+          </div>
+        </>
+      )}
+    </Container>
+  )
+}
+
 function Table({ head, rows }: { head: string[]; rows: Array<Array<React.ReactNode>> }) {
   if (rows.length === 0) return <Text size="small" className="px-6 pb-4 text-ui-fg-muted">Nothing in this range</Text>
   return (
@@ -474,9 +559,9 @@ function Table({ head, rows }: { head: string[]; rows: Array<Array<React.ReactNo
 function downloadCsv(r: Report) {
   saveCsv(
     `mbs-orders-${r.range.from_date}-to-${r.range.to_date}.csv`,
-    ["order", "date", "customer", "goods", "shipping", "revenue", "cogs", "gross_profit", "margin_pct", "cost_complete", "cost_estimated", "payment_status"],
+    ["order", "date", "customer", "goods", "shipping", "revenue", "cogs", "gross_profit", "margin_pct", "cost_complete", "cost_estimated", "payment_status", "prepack"],
     r.orders.map((o) => [
-      o.display_id, o.date, o.customer, o.goods, o.shipping, o.revenue, o.cogs, o.gross_profit, o.margin_pct, o.cost_complete, o.cost_estimated, o.payment_status,
+      o.display_id, o.date, o.customer, o.goods, o.shipping, o.revenue, o.cogs, o.gross_profit, o.margin_pct, o.cost_complete, o.cost_estimated, o.payment_status, o.prepack ? "yes" : "no",
     ]),
   )
 }

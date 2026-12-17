@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { buildMeta, checkSplit, prepackSizes, readPrepackMeta, readPrepackFees, type PrepackConfig } from "../prepack"
+import { buildMeta, checkSplit, prepackSizes, readPrepackCosts, readPrepackMeta, readPrepackFees, type PrepackConfig } from "../prepack"
 
 const FORMATS = [
   { id: "1g", label: "1g", weight_text: "1g" },
@@ -32,6 +32,13 @@ describe("pack sizes and fees", () => {
   })
   it("ignore bad saved fees", () => {
     assert.deepEqual(readPrepackFees({ fees: { a: -1, b: "x", c: "2.005" } }), { c: 2.01 })
+  })
+  it("our cost per pack is separate from the fee, and blank means not set", () => {
+    const saved = { fees: { "3.5g": 1.25 }, costs: { "3.5g": 0.6, "7g": "", "1g": null, x: -2 } }
+    assert.deepEqual(readPrepackCosts(saved), { "3.5g": 0.6 })
+    assert.deepEqual(readPrepackCosts({ fees: { "3.5g": 1.25 } }), {})
+    /* The buyer-facing sizes carry the fee only. */
+    assert.equal("cost" in prepackSizes(FORMATS, saved)[1], false)
   })
 })
 
