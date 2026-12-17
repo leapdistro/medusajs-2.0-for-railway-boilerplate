@@ -121,6 +121,8 @@ export async function loadPlannerSheet(scope: any, orderId: string, customer: an
         "id", "display_id", "created_at", "metadata",
         "items.id", "items.product_id", "items.variant_id", "items.product_title", "items.variant_title",
         "items.quantity", "items.detail.quantity", "items.unit_price", "items.detail.unit_price",
+        /* metadata.prepack: lines we pre-packed (lib/prepack.ts) aren't theirs to plan. */
+        "items.metadata",
         "shipping_methods.amount",
       ],
       filters: { id: orderId },
@@ -194,6 +196,8 @@ export async function loadPlannerSheet(scope: any, orderId: string, customer: an
   for (const i of items) {
     const path = pathByProduct.get(i.product_id) ?? []
     if (setting(path, "labels") !== true) continue
+    /* Already pre-packed by us: nothing for the store to split. */
+    if (i.metadata?.prepack) continue
     const units = poolUnits.get(i.variant_id) ?? 1
     const netGrams = netGramsOf.get(i.variant_id) ?? 0
     if (!(netGrams > 0) || netGrams / units <= largestSize) continue

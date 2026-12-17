@@ -1,6 +1,7 @@
 import type { MedusaRequest, MedusaResponse } from "@medusajs/framework"
 import { ContainerRegistrationKeys } from "@medusajs/framework/utils"
 import { refreshCartItemsWorkflow } from "@medusajs/medusa/core-flows"
+import { repricePrepackLines } from "../../../../../../lib/prepack"
 
 /**
  * POST /store/mbs/carts/:id/refresh
@@ -25,6 +26,10 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
 
   try {
     await refreshCartItemsWorkflow(req.scope).run({ input: { cart_id: cartId } })
+    /* Pre-packed lines carry a custom price that Medusa never re-prices:
+     * keep them at the buyer's price + today's fees (lib/prepack.ts). */
+    await repricePrepackLines(req.scope, cartId).catch((e: any) =>
+      logger.warn(`[carts/refresh] pre-pack reprice ${cartId}: ${e?.message}`))
     return res.json({ ok: true })
   } catch (e: any) {
     /* Soft-fail — the storefront treats this as best-effort. A

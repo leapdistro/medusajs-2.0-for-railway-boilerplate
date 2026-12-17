@@ -26,6 +26,7 @@ import {
 import { currentSkuOf, loadSkuRenames, type SkuRename } from "./sku-renames"
 import { QBO_CONNECTION_MODULE } from "../modules/qbo-connection"
 import { billableItemsTotal, billableLines, orderedItemsTotal, unitPriceOf } from "./billable-quantities"
+import { readPrepackMeta } from "./prepack"
 
 export type OrderPushOutcome =
   | { ok: true; invoiceId: string; balance: number; paymentId?: string; url: string }
@@ -161,6 +162,8 @@ export async function buildInvoiceDraft(
    *    races between concurrent pushes. */
   const lines = []
   const missing: string[] = []
+  /* Pre-pack fees by size + rate, for the "Pre-pack service" lines. */
+  const prepackFees = new Map<string, { label: string; rate: number; count: number }>()
 
   /* Memoized helpers used only when a missing item forces us to
    * lazy-create. Amortize the QBO round-trips (accounts + full
@@ -379,7 +382,24 @@ export async function buildInvoiceDraft(
     /* Nothing to bill on this line: unshipped, fully returned, or
      * removed by an order edit (quantity 0). */
     if (variantQty <= 0) continue
-    const variantUnitPrice = unitPriceOf(item)
+    /* Pre-packed (lib/prepack.ts; owner 2026-12-17): the buyer's price
+     * includes the packing fee, but QuickBooks shows it as a separate
+     * "Pre-pack service" line (added after this loop), so the flower line
+     * is billed at its price minus the fee. Never below zero if the price
+     * was edited down. */
+    const prepack = readPrepackMeta(item.metadata)
+    const feePerUnit = prepack ? Math.min(Math.max(0, Number(prepack.fee_per_unit) || 0), unitPriceOf(item)) : 0
+    if (prepack && feePerUnit > 0) {
+      const share = feePerUnit / (Number(prepack.fee_per_unit) || feePerUnit)
+      for (const p of prepack.packs) {
+        const rate = round2(p.fee * share)
+        const key = `${p.label}|${rate}`
+        const cur = prepackFees.get(key) ?? { label: p.label, rate, count: 0 }
+        cur.count += p.count * variantQty
+        prepackFees.set(key, cur)
+      }
+    }
+    const variantUnitPrice = unitPriceOf(item) - feePerUnit
 
     /* Convert variant units → QBO Item's input unit (lb for flower,
      * box for pre-rolls).
@@ -462,6 +482,30 @@ export async function buildInvoiceDraft(
       unitPrice: round2(unitPrice),
       description,
     })
+  }
+  /* Pre-pack service lines: one per pack size (qty = packs, rate = fee),
+   * on a Service item "Pre-pack service", so packing income is its own
+   * line in QuickBooks. Their sum is exactly the fees taken off the flower
+   * lines above, so the invoice total is unchanged. */
+  if (prepackFees.size > 0 && missing.length === 0) {
+    let serviceItem: { id: string; name: string } | null = null
+    try {
+      const accounts = await getDefaultAccounts(qbo, conn)
+      serviceItem = await findOrCreateServiceItem(qbo, conn, "Pre-pack service", accounts.incomeAccount)
+    } catch (e: any) {
+      logger.warn(`[qbo-order-push] Pre-pack service item resolve failed for order ${order.id}: ${e?.message}`)
+      return { ok: false, code: "API_ERROR", error: `Couldn't find or create the "Pre-pack service" item in QuickBooks: ${e?.message ?? "unknown"}` }
+    }
+    for (const f of prepackFees.values()) {
+      if (f.count <= 0 || f.rate <= 0) continue
+      lines.push({
+        itemId: serviceItem.id,
+        itemName: serviceItem.name,
+        qty: f.count,
+        unitPrice: f.rate,
+        description: `Pre-pack service · ${f.count} × ${f.label} packs`,
+      })
+    }
   }
   if (missing.length > 0) {
     return {
@@ -587,6 +631,8 @@ export async function loadQboOrder(
        * raw_quantity / detail.quantity retain the original ordered qty. */
       "items.id", "items.title", "items.quantity", "items.raw_quantity",
       "items.unit_price", "items.detail.quantity",
+      /* metadata.prepack: the pre-pack split and fee (lib/prepack.ts). */
+      "items.metadata",
       /* Billable qty + current (edited) price — see lib/billable-quantities.ts. */
       "items.detail.unit_price",
       "items.detail.fulfilled_quantity",

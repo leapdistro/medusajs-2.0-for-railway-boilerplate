@@ -6,6 +6,7 @@ import { PriceLevelForm } from "../../components/price-level-form"
 import { ShippingRatesForm } from "../../components/shipping-rates-form"
 import { MessageSignatureForm } from "../../components/message-signature-form"
 import { formatGrams } from "../../../lib/label-weight"
+import { DEFAULT_FEES_BY_GRAMS } from "../../../lib/prepack-defaults"
 import { CartIdeasSettingsForm } from "../../components/cart-ideas-settings"
 
 /* Inline gear SVG so we don't need to depend on @medusajs/icons. Sized
@@ -58,6 +59,8 @@ const TABS = [
    * default usable grams per QP. Sizes come from the Labels tab. */
   { id: "packaging_planner",       label: "Packaging Planner"       },
   { id: "cart_ideas",              label: "Cart ideas"              },
+  /* Pre-packed flower: a fee per pack size (sizes from the Labels tab). */
+  { id: "prepack",                 label: "Pre-pack"                },
 ] as const
 type TabId = typeof TABS[number]["id"]
 
@@ -178,6 +181,9 @@ const MbsSettingsPage = () => {
             )}
             {tab === "packaging_planner" && (
               <PackagingPlannerForm rows={rows} onSaved={onSaved} />
+            )}
+            {tab === "prepack" && (
+              <PrepackForm rows={rows} onSaved={onSaved} />
             )}
             {tab === "cart_ideas" && (
               <CartIdeasSettingsForm value={rows["cart_ideas"]?.value}
@@ -988,6 +994,87 @@ const PackagingPlannerForm = ({ rows, onSaved }: { rows: Record<string, SettingR
       </div>
       <div>
         <Button variant="primary" onClick={save} isLoading={saving}>Save Packaging Planner</Button>
+      </div>
+    </div>
+  )
+}
+
+/* ─────────────────────── Pre-packed flower ─────────────────────── */
+/**
+ * prepack : { fees: { <label format id>: number } }
+ *
+ * The fee a buyer pays per pack when they have a QP / ½ LB / LB pre-packed
+ * (lib/prepack.ts; who can is the customer page's "Pre-packed flower"
+ * switch). Folded into the flower price on the site; QuickBooks gets it as
+ * a "Pre-pack service" line. Sizes are the gram-weight label formats;
+ * packs are split from the size's net grams (QP 113 g). Until this is
+ * saved the starting fees apply (DEFAULT_FEES_BY_GRAMS), shown filled in.
+ */
+const PrepackForm = ({ rows, onSaved }: { rows: Record<string, SettingRow>; onSaved: (r: SettingRow | null) => void }) => {
+  const sizes = readLabelFormats(rows["label_formats"])
+    .filter((f) => !f.archived)
+    .map((f) => ({ ...f, grams: formatGrams(f) }))
+    .filter((f) => f.grams != null && f.grams > 0)
+  const saved = rows["prepack"]?.value as { fees?: Record<string, number> } | undefined
+  const [fees, setFees] = useState<Record<string, string>>({})
+  const [saving, setSaving] = useState(false)
+  useEffect(() => {
+    const next: Record<string, string> = {}
+    for (const s of sizes) {
+      const v = saved?.fees?.[s.id] ?? DEFAULT_FEES_BY_GRAMS[String(s.grams)]
+      next[s.id] = v == null ? "" : String(v)
+    }
+    setFees(next)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows])
+
+  const save = async () => {
+    const out: Record<string, number> = {}
+    for (const s of sizes) {
+      const raw = (fees[s.id] ?? "").trim()
+      const c = raw === "" ? 0 : Number(raw)
+      if (!Number.isFinite(c) || c < 0) { toast.error(`The fee for ${s.label} must be 0 or more`); return }
+      out[s.id] = Math.round(c * 100) / 100
+    }
+    setSaving(true)
+    try {
+      const next = await saveSetting("prepack", { fees: out },
+        "Pre-packed flower: packing fee per pack, by label size. Added to the flower line's price; QuickBooks shows it as a Pre-pack service line.")
+      onSaved(next)
+      toast.success("Pre-pack fees saved. Carts pick them up on their next view.")
+    } catch (e: any) {
+      toast.error(e?.message ?? "Save failed")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-5 max-w-xl">
+      <Text size="small" className="text-ui-fg-subtle">
+        What a buyer pays per pack when they order a QP, ½ LB or LB pre-packed. It&apos;s added to the flower
+        price (the buyer sees one price and its $/g); QuickBooks gets it as a separate &ldquo;Pre-pack service&rdquo; line.
+        Switch buyers on from their customer page. Packs are split from the size&apos;s full weight (113 g in a QP,
+        227 g in a ½ LB, 454 g in a LB); what the packs don&apos;t use ships in a labelled bag.
+      </Text>
+      {!saved && (
+        <Text size="small" className="text-ui-fg-muted">Not saved yet: these starting fees apply until you save.</Text>
+      )}
+      <div className="flex flex-col gap-2">
+        <Label size="xsmall" weight="plus">Fee per pack</Label>
+        {sizes.length === 0 && (
+          <Text size="small" className="text-ui-fg-subtle">No gram-weight label sizes yet. Add them in the Labels tab.</Text>
+        )}
+        {sizes.map((s) => (
+          <div key={s.id} className="flex items-center gap-3">
+            <Text size="small" className="w-16">{s.label}</Text>
+            <Input type="number" min={0} step="0.01" placeholder="0.00" value={fees[s.id] ?? ""}
+              onChange={(e) => setFees((p) => ({ ...p, [s.id]: e.target.value }))} className="w-32" />
+          </div>
+        ))}
+      </div>
+      <div>
+        <Button variant="primary" onClick={save} isLoading={saving}>Save pre-pack fees</Button>
       </div>
     </div>
   )

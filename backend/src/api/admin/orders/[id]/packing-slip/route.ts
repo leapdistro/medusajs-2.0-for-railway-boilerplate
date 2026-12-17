@@ -1,6 +1,7 @@
 import type { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 import { ContainerRegistrationKeys } from "@medusajs/framework/utils"
 import { loadCategoryTree, productPath } from "../../../../../lib/category-tree"
+import { readPrepackMeta } from "../../../../../lib/prepack"
 
 /**
  * GET /admin/orders/:id/packing-slip
@@ -43,7 +44,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
       "shipping_address.province", "shipping_address.postal_code", "shipping_address.phone",
       "shipping_methods.name",
       "items.id", "items.quantity", "items.detail.quantity", "items.product_id",
-      "items.product_title", "items.title", "items.variant_title",
+      "items.product_title", "items.title", "items.variant_title", "items.metadata",
     ],
     filters: { id: orderId },
   })
@@ -77,6 +78,14 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
         category: (t >= 0 ? path.slice(0, t) : path).map((c) => c.name).join(" › "),
         tier: t >= 0 ? path[t].name : "",
         qty,
+        /* Pre-packed (lib/prepack.ts): the packs to weigh for the whole line, then the bag(s). */
+        prepack: (() => {
+          const m = readPrepackMeta(i.metadata)
+          if (!m) return ""
+          const parts = m.packs.map((p) => `${p.count * qty} × ${p.label}`)
+          if (m.leftover_grams > 0) parts.push(`${qty > 1 ? `${qty} bags of ` : "bag of "}${Math.round(m.leftover_grams * 10) / 10} g`)
+          return parts.join(" · ")
+        })(),
       }
     })
     .filter((r) => r.qty > 0)
@@ -110,6 +119,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
   td.qty, th.qty { text-align: right; font-variant-numeric: tabular-nums; width: 60px; }
   td.qty { font-weight: 700; font-size: 15px; }
   td.chk, th.chk { width: 34px; }
+  .pre { margin-top: 3px; font-weight: 700; }
   .box { display: inline-block; width: 16px; height: 16px; border: 1.5px solid #171B14; }
   tfoot td { border-bottom: 0; border-top: 1.5px solid #171B14; font-weight: 600; }
   .sign { display: flex; gap: 48px; margin-top: 40px; }
@@ -134,7 +144,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
   <table>
     <thead><tr><th class="chk"></th><th>Item</th><th>Size</th><th>Category</th><th>Tier</th><th class="qty">Qty</th></tr></thead>
     <tbody>
-      ${rows.map((r) => `<tr><td class="chk"><span class="box"></span></td><td>${esc(r.item)}</td><td>${esc(r.size)}</td><td>${esc(r.category)}</td><td>${esc(r.tier || "—")}</td><td class="qty">${r.qty}</td></tr>`).join("")}
+      ${rows.map((r) => `<tr><td class="chk"><span class="box"></span></td><td>${esc(r.item)}</td><td>${esc(r.size)}${r.prepack ? `<div class="pre">Pre-packed: ${esc(r.prepack)}</div>` : ""}</td><td>${esc(r.category)}</td><td>${esc(r.tier || "—")}</td><td class="qty">${r.qty}</td></tr>`).join("")}
     </tbody>
     <tfoot><tr><td></td><td colspan="4">${rows.length} line${rows.length === 1 ? "" : "s"}</td><td class="qty">${units}</td></tr></tfoot>
   </table>

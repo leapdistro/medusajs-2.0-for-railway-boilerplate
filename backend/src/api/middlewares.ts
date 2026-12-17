@@ -3,6 +3,18 @@ import sharp from "sharp"
 import { defineMiddlewares, type MedusaNextFunction, type MedusaRequest, type MedusaResponse } from "@medusajs/framework/http"
 import { qboSettledGuard } from "../lib/qbo-settled-guard"
 
+/* Pre-packed lines (lib/prepack.ts) carry a checked split and a price
+ * that includes the packing fee; only /store/mbs/carts/:id/prepack may
+ * write metadata.prepack. Medusa's own line-item routes accept any
+ * metadata, so a buyer could otherwise send a split with no fee. */
+function refuseClientPrepack(req: MedusaRequest, res: MedusaResponse, next: MedusaNextFunction) {
+  const meta = ((req.body ?? {}) as { metadata?: unknown }).metadata
+  if (meta && typeof meta === "object" && "prepack" in (meta as Record<string, unknown>)) {
+    return res.status(400).json({ type: "invalid_data", message: "Pre-packed lines are set through the pack builder" })
+  }
+  return next()
+}
+
 /**
  * Compresses inbound image uploads before they reach the route handler.
  *
@@ -147,6 +159,11 @@ const ORDER_CHANGE_ROUTES = [
 
 export default defineMiddlewares({
   routes: [
+    ...["/store/carts/:id/line-items", "/store/carts/:id/line-items/:line_id"].map((matcher) => ({
+      matcher,
+      method: "POST" as const,
+      middlewares: [refuseClientPrepack],
+    })),
     ...ORDER_CHANGE_ROUTES.map((matcher) => ({
       matcher,
       method: "POST" as const,
