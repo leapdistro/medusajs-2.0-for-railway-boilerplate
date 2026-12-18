@@ -6,7 +6,8 @@
  */
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { buildMeta, checkSplit, prepackSizes, pricingModeOf, readPrepackCosts, readPrepackMeta, readPrepackFees, readPrepackOwnerFees, type PrepackConfig } from "../prepack"
+import { billedFeePerUnit, buildMeta, checkSplit, prepackServiceLine, prepackSizes, pricingModeOf, readPrepackCosts, readPrepackMeta, readPrepackFees, readPrepackOwnerFees, type PrepackConfig, type PrepackMeta } from "../prepack"
+import { billableItemsTotal, toInputUnits } from "../billable-quantities"
 
 const FORMATS = [
   { id: "1g", label: "1g", weight_text: "1g" },
@@ -132,5 +133,99 @@ describe("line metadata", () => {
     assert.equal(readPrepackMeta({}), null)
     assert.equal(readPrepackMeta({ prepack: { packs: "x" } }), null)
     assert.equal(readPrepackMeta(null), null)
+  })
+})
+
+/* QuickBooks books a pre-packed line as flower (price minus the fee) plus
+ * ONE "Pre-pack service" line for the whole invoice (owner, 2026-12-18). */
+describe("billing a pre-packed line", () => {
+  const config: PrepackConfig = { sizes: prepackSizes(FORMATS, null) }
+  const ownerConfig: PrepackConfig = { sizes: prepackSizes(FORMATS, { fees: {}, owner_fees: { "1g": 0.31, "3.5g": 0.47 } }, "owner_stores") }
+  const split = (cfg: PrepackConfig, grams: number, packs: Record<string, number>, base: number, pool = 1): PrepackMeta => {
+    const r = checkSplit(cfg, grams, packs)
+    assert.ok(r.ok)
+    if (!r.ok) throw new Error("bad split")
+    return buildMeta(r, base, pool, grams)
+  }
+  const round2 = (n: number) => Math.round(n * 100) / 100
+  const cents = (n: number) => Math.round(n * 100)
+
+  it("the fee in one unit's price, never more than an edited price", () => {
+    const meta = split(config, 113, { "3.5g": 20, "7g": 4 }, 650)
+    assert.equal(billedFeePerUnit(meta, 681), 31)
+    assert.equal(billedFeePerUnit(meta, 20), 20)
+    assert.equal(billedFeePerUnit(meta, 0), 0)
+    assert.equal(billedFeePerUnit(null, 681), 0)
+  })
+
+  it("no pre-packed lines, no packing line", () => {
+    assert.equal(prepackServiceLine([]), null)
+    assert.equal(prepackServiceLine([{ meta: null, unitPrice: 350, quantity: 4 }]), null)
+    const meta = split(config, 113, { "1g": 10 }, 350)
+    assert.equal(prepackServiceLine([{ meta, unitPrice: 357.5, quantity: 0 }]), null)
+  })
+
+  it("one line for the whole invoice: every strain's fees, packs listed by size", () => {
+    const a = split(config, 113, { "7g": 4, "3.5g": 20 }, 650)          // fee 31
+    const b = split(config, 227, { "1g": 100, "28g": 4 }, 900, 2)       // fee 85
+    const line = prepackServiceLine([
+      { meta: a, unitPrice: 681, quantity: 3 },
+      { meta: null, unitPrice: 350, quantity: 5 },
+      { meta: b, unitPrice: 985, quantity: 2 },
+    ])
+    assert.ok(line)
+    assert.equal(line!.amount, 31 * 3 + 85 * 2)
+    assert.equal(line!.packs, 24 * 3 + 104 * 2)
+    assert.equal(line!.description, "Pre-pack service · 280 packs: 200 × 1g, 60 × 3.5g, 12 × 7g, 8 × 28g")
+  })
+
+  it("one pack reads as one pack", () => {
+    const meta = split(config, 113, { "28g": 1 }, 350)
+    assert.equal(prepackServiceLine([{ meta, unitPrice: 352.5, quantity: 1 }])!.description, "Pre-pack service · 1 pack: 1 × 28g")
+  })
+
+  it("a price edited below the fee bills only what was charged", () => {
+    const meta = split(config, 113, { "1g": 113 }, 350)                  // fee 84.75
+    const line = prepackServiceLine([{ meta, unitPrice: 50, quantity: 2 }])
+    assert.equal(line!.amount, 100)
+  })
+
+  it("flower lines + the packing line are the order's goods total, to the cent", () => {
+    /* Every size (QP 1, ½ LB 2, LB 4 stock units; the QuickBooks item is
+     * in lb = 4), standard and Owner Stores fees, odd-cent prices, several
+     * quantities, with bulk lines mixed in. Amounts as QuickBooks stores
+     * them: round2(qty × round2(rate)) per line. */
+    const sizes = [
+      { pool: 1, grams: 113, packs: { "1g": 54, "3.5g": 16, "7g": 0 } },
+      { pool: 2, grams: 227, packs: { "1g": 11, "3.5g": 33, "14g": 7 } },
+      { pool: 4, grams: 454, packs: { "1g": 7, "7g": 21, "28g": 10 } },
+    ]
+    const prices = [121.25, 266.12, 350, 599.99, 1064.48, 87.03]
+    let cases = 0
+    for (const cfg of [config, ownerConfig]) {
+      for (let qty = 1; qty <= 7; qty++) {
+        const billed: { unitPrice: number; billed: number; meta: PrepackMeta | null; pool: number }[] = []
+        sizes.forEach((sz, i) => {
+          const base = prices[(i + qty) % prices.length]
+          const packs = Object.fromEntries(Object.entries(sz.packs).filter(([, n]) => n > 0))
+          const meta = split(cfg, sz.grams, packs, base, sz.pool)
+          billed.push({ unitPrice: round2(base + meta.fee_per_unit), billed: qty + i, meta, pool: sz.pool })
+          billed.push({ unitPrice: prices[(i + qty + 2) % prices.length], billed: qty, meta: null, pool: sz.pool })
+        })
+        let invoiceCents = 0
+        for (const l of billed) {
+          const fee = billedFeePerUnit(l.meta, l.unitPrice)
+          const { qty: q, unitPrice: rate } = toInputUnits(l.billed, l.unitPrice - fee, l.pool, 4)
+          invoiceCents += cents(round2(q * round2(rate)))
+        }
+        const packing = prepackServiceLine(billed.map((l) => ({ meta: l.meta, unitPrice: l.unitPrice, quantity: l.billed })))
+        assert.ok(packing)
+        invoiceCents += cents(packing!.amount)
+        const owed = billableItemsTotal(billed.map((l, i) => ({ id: String(i), ordered: l.billed, billed: l.billed, unitPrice: l.unitPrice })))
+        assert.equal(invoiceCents, cents(owed), `qty ${qty}`)
+        cases++
+      }
+    }
+    assert.equal(cases, 14)
   })
 })

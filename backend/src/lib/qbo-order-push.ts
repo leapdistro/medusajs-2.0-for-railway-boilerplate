@@ -25,8 +25,8 @@ import {
 } from "./qbo-api"
 import { currentSkuOf, loadSkuRenames, type SkuRename } from "./sku-renames"
 import { QBO_CONNECTION_MODULE } from "../modules/qbo-connection"
-import { billableItemsTotal, billableLines, orderedItemsTotal, unitPriceOf } from "./billable-quantities"
-import { readPrepackMeta } from "./prepack"
+import { billableItemsTotal, billableLines, orderedItemsTotal, toInputUnits, unitPriceOf } from "./billable-quantities"
+import { billedFeePerUnit, prepackServiceLine, readPrepackMeta, type PrepackBilledLine } from "./prepack"
 
 export type OrderPushOutcome =
   | { ok: true; invoiceId: string; balance: number; paymentId?: string; url: string }
@@ -162,8 +162,8 @@ export async function buildInvoiceDraft(
    *    races between concurrent pushes. */
   const lines = []
   const missing: string[] = []
-  /* Pre-pack fees by size + rate, for the "Pre-pack service" lines. */
-  const prepackFees = new Map<string, { label: string; rate: number; count: number }>()
+  /* Pre-packed lines as billed, for the one "Pre-pack service" line. */
+  const prepackBilled: PrepackBilledLine[] = []
 
   /* Memoized helpers used only when a missing item forces us to
    * lazy-create. Amortize the QBO round-trips (accounts + full
@@ -383,22 +383,13 @@ export async function buildInvoiceDraft(
      * removed by an order edit (quantity 0). */
     if (variantQty <= 0) continue
     /* Pre-packed (lib/prepack.ts; owner 2026-12-17): the buyer's price
-     * includes the packing fee, but QuickBooks shows it as a separate
+     * includes the packing fee, but QuickBooks books packing as its own
      * "Pre-pack service" line (added after this loop), so the flower line
      * is billed at its price minus the fee. Never below zero if the price
      * was edited down. */
     const prepack = readPrepackMeta(item.metadata)
-    const feePerUnit = prepack ? Math.min(Math.max(0, Number(prepack.fee_per_unit) || 0), unitPriceOf(item)) : 0
-    if (prepack && feePerUnit > 0) {
-      const share = feePerUnit / (Number(prepack.fee_per_unit) || feePerUnit)
-      for (const p of prepack.packs) {
-        const rate = round2(p.fee * share)
-        const key = `${p.label}|${rate}`
-        const cur = prepackFees.get(key) ?? { label: p.label, rate, count: 0 }
-        cur.count += p.count * variantQty
-        prepackFees.set(key, cur)
-      }
-    }
+    const feePerUnit = billedFeePerUnit(prepack, unitPriceOf(item))
+    if (feePerUnit > 0) prepackBilled.push({ meta: prepack, unitPrice: unitPriceOf(item), quantity: variantQty })
     const variantUnitPrice = unitPriceOf(item) - feePerUnit
 
     /* Convert variant units → QBO Item's input unit (lb for flower,
@@ -439,8 +430,7 @@ export async function buildInvoiceDraft(
       )
     }
     const inputToPool = resolvedInputToPool ?? variantToPool
-    const qty = (variantQty * variantToPool) / inputToPool
-    const unitPrice = (variantUnitPrice * inputToPool) / variantToPool
+    const { qty, unitPrice } = toInputUnits(variantQty, variantUnitPrice, variantToPool, inputToPool)
 
     if (qty <= 0 || unitPrice <= 0) {
       /* Surface the raw item shape so we can diagnose v2 query quirks
@@ -483,11 +473,15 @@ export async function buildInvoiceDraft(
       description,
     })
   }
-  /* Pre-pack service lines: one per pack size (qty = packs, rate = fee),
-   * on a Service item "Pre-pack service", so packing income is its own
-   * line in QuickBooks. Their sum is exactly the fees taken off the flower
-   * lines above, so the invoice total is unchanged. */
-  if (prepackFees.size > 0 && missing.length === 0) {
+  /* Pre-pack service: ONE line for the whole invoice (owner, 2026-12-18),
+   * on a Service item "Pre-pack service", so packing income stays apart
+   * from flower income. Quantity 1 at the total, because QuickBooks needs
+   * Amount = Qty × Rate and an average fee per pack wouldn't land on the
+   * cent. The amount is exactly the fees taken off the flower lines above,
+   * so the invoice total is unchanged; the packs are listed in the
+   * description. */
+  const packing = missing.length === 0 ? prepackServiceLine(prepackBilled) : null
+  if (packing) {
     let serviceItem: { id: string; name: string } | null = null
     try {
       const accounts = await getDefaultAccounts(qbo, conn)
@@ -496,16 +490,13 @@ export async function buildInvoiceDraft(
       logger.warn(`[qbo-order-push] Pre-pack service item resolve failed for order ${order.id}: ${e?.message}`)
       return { ok: false, code: "API_ERROR", error: `Couldn't find or create the "Pre-pack service" item in QuickBooks: ${e?.message ?? "unknown"}` }
     }
-    for (const f of prepackFees.values()) {
-      if (f.count <= 0 || f.rate <= 0) continue
-      lines.push({
-        itemId: serviceItem.id,
-        itemName: serviceItem.name,
-        qty: f.count,
-        unitPrice: f.rate,
-        description: `Pre-pack service · ${f.count} × ${f.label} packs`,
-      })
-    }
+    lines.push({
+      itemId: serviceItem.id,
+      itemName: serviceItem.name,
+      qty: 1,
+      unitPrice: packing.amount,
+      description: packing.description,
+    })
   }
   if (missing.length > 0) {
     return {

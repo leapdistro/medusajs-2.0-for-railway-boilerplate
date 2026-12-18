@@ -33,7 +33,7 @@ import { queryAll } from "./qbo-api"
 import { PRICE_LEVEL_LABELS, type PriceLevel } from "./price-levels"
 import { QBO_CONNECTION_MODULE } from "../modules/qbo-connection"
 import { MBS_SETTINGS_MODULE } from "../modules/mbs-settings"
-import { PREPACK_SETTINGS_KEY, readPrepackCosts, readPrepackMeta } from "./prepack"
+import { PREPACK_SETTINGS_KEY, billedFeePerUnit, readPrepackCosts, readPrepackMeta } from "./prepack"
 
 export type Bucket = "day" | "week" | "month"
 
@@ -280,7 +280,7 @@ export async function analyticsReport(scope: any, args: { from: string; to: stri
       const ppMeta = readPrepackMeta(it.metadata)
       if (ppMeta) {
         /* Same cap as the invoice: never more fee than the (edited) price. */
-        const fee = Math.min(Math.max(0, Number(ppMeta.fee_per_unit) || 0), l.unitPrice) * l.billed
+        const fee = billedFeePerUnit(ppMeta, l.unitPrice) * l.billed
         const packs = ppMeta.packs.reduce((t, p) => t + p.count, 0) * l.billed
         orderPrepacked = true
         pp.lines += 1; pp.units += l.billed; pp.goods += goods; pp.fees += fee; pp.packs += packs

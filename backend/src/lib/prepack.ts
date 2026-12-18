@@ -14,7 +14,7 @@ import { DEFAULT_FEES_BY_GRAMS } from "./prepack-defaults"
  * Price (owner): a fee per pack, per size (MBS Settings → Pre-pack), folded
  * into the line's unit price, so the cart, order summary and $/g show one
  * flower price. QuickBooks and the buyer's PDF invoice split it back out
- * into flower + a "Pre-pack service" line (fee_per_unit on the line).
+ * into flower + one "Pre-pack service" line (fee_per_unit on the line).
  *
  * Nothing hardcoded: sizes are the gram-weight label formats (as the
  * Packaging Planner); the grams to split are the size's own net grams
@@ -244,6 +244,57 @@ export function readPrepackMeta(metadata: unknown): PrepackMeta | null {
   const m = (metadata as Record<string, any> | null | undefined)?.prepack
   if (!m || typeof m !== "object" || !Array.isArray(m.packs)) return null
   return m as PrepackMeta
+}
+
+/**
+ * Billing a pre-packed line (QuickBooks, Analytics, the invoice): the fee
+ * inside one unit's price. Never more than the price itself, so a line whose
+ * price was edited below its fee bills no flower rather than a negative one.
+ */
+export function billedFeePerUnit(meta: PrepackMeta | null, unitPrice: number): number {
+  if (!meta) return 0
+  return round2(Math.min(Math.max(0, Number(meta.fee_per_unit) || 0), Math.max(0, Number(unitPrice) || 0)))
+}
+
+export type PrepackBilledLine = { meta: PrepackMeta | null; unitPrice: number; quantity: number }
+export type PrepackServiceLine = { amount: number; packs: number; description: string }
+
+/**
+ * The one "Pre-pack service" line of a QuickBooks invoice (owner,
+ * 2026-12-18: one line for the whole invoice, not one per pack size).
+ * `amount` is exactly what billedFeePerUnit took off the flower lines, summed
+ * in whole cents, so flower + packing is the order's goods total. Quantity is
+ * the billed quantity of each line (shipped minus returned). Null when the
+ * invoice bills no packing.
+ */
+export function prepackServiceLine(lines: PrepackBilledLine[]): PrepackServiceLine | null {
+  let cents = 0
+  const sizes = new Map<string, { label: string; grams: number; count: number }>()
+  for (const l of lines) {
+    const qty = Number(l.quantity) || 0
+    if (!l.meta || qty <= 0) continue
+    const fee = billedFeePerUnit(l.meta, l.unitPrice)
+    if (fee <= 0) continue
+    cents += Math.round(fee * 100) * qty
+    for (const p of l.meta.packs) {
+      const count = (Number(p.count) || 0) * qty
+      if (count <= 0) continue
+      const key = String(p.id ?? p.label)
+      const cur = sizes.get(key) ?? { label: p.label, grams: Number(p.grams) || 0, count: 0 }
+      cur.count += count
+      sizes.set(key, cur)
+    }
+  }
+  const amount = Math.round(cents) / 100
+  if (amount <= 0) return null
+  const bySize = [...sizes.values()].sort((a, b) => a.grams - b.grams)
+  const packs = bySize.reduce((s, x) => s + x.count, 0)
+  const list = bySize.map((x) => `${x.count} × ${x.label}`).join(", ")
+  return {
+    amount,
+    packs,
+    description: `Pre-pack service · ${packs} ${packs === 1 ? "pack" : "packs"}${list ? `: ${list}` : ""}`,
+  }
 }
 
 /** Packs as { size id: count }, the shape the builder sends. */

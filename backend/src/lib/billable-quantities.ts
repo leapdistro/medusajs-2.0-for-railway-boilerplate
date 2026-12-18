@@ -108,3 +108,21 @@ export function billableItemsTotal(lines: BillableLine[]): number {
 export function orderedItemsTotal(lines: BillableLine[]): number {
   return round2(lines.reduce((s, l) => s + l.unitPrice * l.ordered, 0))
 }
+
+/**
+ * A line in the QuickBooks Item's own unit (lb for flower, box for packs):
+ * `variantToPool` is this size's stock units (QP 1, ½ LB 2, LB 4) and
+ * `inputToPool` the Item's (4 for flower). 3 QP at $200 → 0.75 lb at $800.
+ * The line's value, quantity × rate, is unchanged.
+ */
+export function toInputUnits(
+  variantQty: number,
+  variantUnitPrice: number,
+  variantToPool: number,
+  inputToPool: number,
+): { qty: number; unitPrice: number } {
+  return {
+    qty: (variantQty * variantToPool) / inputToPool,
+    unitPrice: (variantUnitPrice * inputToPool) / variantToPool,
+  }
+}
