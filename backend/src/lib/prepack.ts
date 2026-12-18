@@ -52,7 +52,7 @@ export type PrepackMeta = {
 const round2 = (n: number) => Math.round(n * 100) / 100
 const round1 = (n: number) => Math.round(n * 10) / 10
 
-function readAmounts(raw: unknown, key: "fees" | "costs"): Record<string, number> {
+function readAmounts(raw: unknown, key: "fees" | "owner_fees" | "costs"): Record<string, number> {
   const out: Record<string, number> = {}
   const v = ((raw ?? {}) as Record<string, any>)[key] ?? {}
   for (const [k, c] of Object.entries(v as Record<string, unknown>)) {
@@ -64,13 +64,21 @@ function readAmounts(raw: unknown, key: "fees" | "costs"): Record<string, number
 }
 /** The fee a buyer pays per pack, by label format id. */
 export const readPrepackFees = (raw: unknown) => readAmounts(raw, "fees")
+/** The fee Owner Stores buyers pay per pack (owner, 2026-12-17: started as a
+ *  copy of Our cost). A size left blank charges them the standard fee. */
+export const readPrepackOwnerFees = (raw: unknown) => readAmounts(raw, "owner_fees")
+/** The pricing mode whose buyers pay the Owner Stores fee (customer.metadata.pricing_mode). */
+export const OWNER_STORES_MODE = "owner_stores"
 /** What a pack costs us (jar / bag + label), by label format id: Analytics'
  *  packing profit (owner, 2026-12-17). Internal: never sent to the store. */
 export const readPrepackCosts = (raw: unknown) => readAmounts(raw, "costs")
 
-/** Gram-weight label formats (1g … 28g), in the Labels tab's order, with their fee. */
-export function prepackSizes(formatsRaw: unknown, prepackRaw: unknown): PrepackSize[] {
+/** Gram-weight label formats (1g … 28g), in the Labels tab's order, with
+ *  the fee this buyer pays: Owner Stores buyers their own fee where one is
+ *  set, everyone else (and blank sizes) the standard fee. */
+export function prepackSizes(formatsRaw: unknown, prepackRaw: unknown, pricingMode?: string | null): PrepackSize[] {
   const fees = readPrepackFees(prepackRaw)
+  const ownerFees = pricingMode === OWNER_STORES_MODE ? readPrepackOwnerFees(prepackRaw) : {}
   return (Array.isArray(formatsRaw) ? formatsRaw : [])
     .filter((f: any) => f?.id && f?.archived !== true)
     .map((f: any, i: number) => ({ f, i, grams: formatGrams(f) }))
@@ -80,17 +88,22 @@ export function prepackSizes(formatsRaw: unknown, prepackRaw: unknown): PrepackS
       id: String(f.id),
       label: String(f.label ?? f.id),
       grams,
-      fee: fees[String(f.id)] ?? DEFAULT_FEES_BY_GRAMS[String(grams)] ?? 0,
+      fee: ownerFees[String(f.id)] ?? fees[String(f.id)] ?? DEFAULT_FEES_BY_GRAMS[String(grams)] ?? 0,
     }))
 }
 
-export async function loadPrepackConfig(scope: any): Promise<PrepackConfig> {
+/** The buyer's pricing mode, as checkout stamps it on orders. */
+export const pricingModeOf = (metadata: unknown): string | null =>
+  ((metadata ?? {}) as Record<string, any>).pricing_mode ?? null
+
+/** Pack sizes and the fees `pricingMode`'s buyers pay. */
+export async function loadPrepackConfig(scope: any, pricingMode?: string | null): Promise<PrepackConfig> {
   const settings: any = scope.resolve(MBS_SETTINGS_MODULE)
   const [formatsRaw, prepackRaw] = await Promise.all([
     settings.getSetting(LABEL_FORMATS_KEY).catch(() => null),
     settings.getSetting(PREPACK_SETTINGS_KEY).catch(() => null),
   ])
-  return { sizes: prepackSizes(formatsRaw, prepackRaw) }
+  return { sizes: prepackSizes(formatsRaw, prepackRaw, pricingMode) }
 }
 
 function setting(path: PathCategory[], key: string): unknown {
@@ -230,7 +243,8 @@ export const packCounts = (meta: PrepackMeta): Record<string, number> =>
   Object.fromEntries(meta.packs.map((p) => [p.id, p.count]))
 
 /**
- * Keep pre-packed cart lines at the buyer's price + today's fees. Medusa
+ * Keep pre-packed cart lines at the buyer's price + today's fees (their
+ * pricing mode's: Owner Stores pay their own). Medusa
  * never re-prices a custom-priced line, so a pricing-mode change or a new
  * fee in MBS Settings would otherwise leave an old price in the cart. Runs
  * from /store/mbs/carts/:id/refresh (the storefront calls it on every cart
@@ -253,7 +267,7 @@ export async function repricePrepackLines(scope: any, cartId: string): Promise<n
     ? await customerService.listCustomers({ id: [cart.customer_id] }, { take: 1, relations: ["groups"] }).catch(() => [])
     : []
   const groupIds = ((c?.groups ?? []) as Array<{ id?: string }>).map((g) => g.id).filter(Boolean) as string[]
-  const config = await loadPrepackConfig(scope)
+  const config = await loadPrepackConfig(scope, pricingModeOf(c?.metadata))
   const { updateLineItemInCartWorkflow } = await import("@medusajs/medusa/core-flows")
 
   let changed = 0

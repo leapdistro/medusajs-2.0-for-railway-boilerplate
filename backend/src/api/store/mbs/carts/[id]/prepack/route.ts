@@ -2,7 +2,7 @@ import type { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 import { ContainerRegistrationKeys, Modules } from "@medusajs/framework/utils"
 import { addToCartWorkflow, deleteLineItemsWorkflow, updateLineItemInCartWorkflow } from "@medusajs/medusa/core-flows"
 import {
-  buildMeta, buyerUnitPrice, checkSplit, loadPrepackConfig, prepackCustomer, prepackVariant, readPrepackMeta,
+  buildMeta, buyerUnitPrice, checkSplit, loadPrepackConfig, prepackCustomer, pricingModeOf, prepackVariant, readPrepackMeta,
 } from "../../../../../../lib/prepack"
 
 /**
@@ -69,7 +69,7 @@ export const POST = async (req: MedusaRequest, res: MedusaResponse) => {
     return res.status(400).json({ ok: false, message: "Invalid quantity" })
   }
 
-  const config = await loadPrepackConfig(req.scope)
+  const config = await loadPrepackConfig(req.scope, pricingModeOf(who.customer.metadata))
   const variant = await prepackVariant(req.scope, variantId, config)
   if (!variant) return res.status(404).json({ ok: false, message: "Product not found" })
   if (variant.refused) return res.status(400).json({ ok: false, message: variant.refused })

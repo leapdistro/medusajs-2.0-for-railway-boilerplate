@@ -1015,8 +1015,13 @@ const PrepackForm = ({ rows, onSaved }: { rows: Record<string, SettingRow>; onSa
     .filter((f) => !f.archived)
     .map((f) => ({ ...f, grams: formatGrams(f) }))
     .filter((f) => f.grams != null && f.grams > 0)
-  const saved = rows["prepack"]?.value as { fees?: Record<string, number>; costs?: Record<string, number> } | undefined
+  const saved = rows["prepack"]?.value as {
+    fees?: Record<string, number>; owner_fees?: Record<string, number>; costs?: Record<string, number>
+  } | undefined
   const [fees, setFees] = useState<Record<string, string>>({})
+  /* Owner Stores fee per pack (owner, 2026-12-17): what Owner Stores buyers
+   * pay in place of the fee. Blank = they pay the standard fee. */
+  const [ownerFees, setOwnerFees] = useState<Record<string, string>>({})
   /* Our cost per pack (jar / bag + label): Analytics' packing profit (owner,
    * 2026-12-17). Internal only; buyers never see it. Blank = not set. */
   const [costs, setCosts] = useState<Record<string, string>>({})
@@ -1024,13 +1029,17 @@ const PrepackForm = ({ rows, onSaved }: { rows: Record<string, SettingRow>; onSa
   useEffect(() => {
     const nextFees: Record<string, string> = {}
     const nextCosts: Record<string, string> = {}
+    const nextOwner: Record<string, string> = {}
     for (const s of sizes) {
+      const o = saved?.owner_fees?.[s.id]
+      nextOwner[s.id] = o == null ? "" : String(o)
       const v = saved?.fees?.[s.id] ?? DEFAULT_FEES_BY_GRAMS[String(s.grams)]
       nextFees[s.id] = v == null ? "" : String(v)
       const c = saved?.costs?.[s.id]
       nextCosts[s.id] = c == null ? "" : String(c)
     }
     setFees(nextFees)
+    setOwnerFees(nextOwner)
     setCosts(nextCosts)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows])
@@ -1039,11 +1048,18 @@ const PrepackForm = ({ rows, onSaved }: { rows: Record<string, SettingRow>; onSa
   const save = async () => {
     const outFees: Record<string, number> = {}
     const outCosts: Record<string, number> = {}
+    const outOwner: Record<string, number> = {}
     for (const s of sizes) {
       const raw = (fees[s.id] ?? "").trim()
       const f = raw === "" ? 0 : Number(raw)
       if (!Number.isFinite(f) || f < 0) { toast.error(`The fee for ${s.label} must be 0 or more`); return }
       outFees[s.id] = Math.round(f * 100) / 100
+      const rawO = (ownerFees[s.id] ?? "").trim()
+      if (rawO !== "") {
+        const o = Number(rawO)
+        if (!Number.isFinite(o) || o < 0) { toast.error(`The Owner Stores fee for ${s.label} must be 0 or more`); return }
+        outOwner[s.id] = Math.round(o * 100) / 100
+      }
       const rawC = (costs[s.id] ?? "").trim()
       if (rawC === "") continue
       const c = Number(rawC)
@@ -1052,8 +1068,8 @@ const PrepackForm = ({ rows, onSaved }: { rows: Record<string, SettingRow>; onSa
     }
     setSaving(true)
     try {
-      const next = await saveSetting("prepack", { fees: outFees, costs: outCosts },
-        "Pre-packed flower: packing fee per pack (added to the flower price; QuickBooks shows it as a Pre-pack service line) and our cost per pack (Analytics only), by label size.")
+      const next = await saveSetting("prepack", { fees: outFees, owner_fees: outOwner, costs: outCosts },
+        "Pre-packed flower: packing fee per pack (added to the flower price; QuickBooks shows it as a Pre-pack service line), the Owner Stores fee per pack (Owner Stores buyers pay it in place of the fee; blank = the fee) and our cost per pack (Analytics only), by label size.")
       onSaved(next)
       toast.success("Pre-pack settings saved. Carts pick up new fees on their next view.")
     } catch (e: any) {
@@ -1063,13 +1079,14 @@ const PrepackForm = ({ rows, onSaved }: { rows: Record<string, SettingRow>; onSa
     }
   }
 
-  const grid = { display: "grid", gridTemplateColumns: "64px 128px 128px 1fr", gap: 12, alignItems: "center" } as const
+  const grid = { display: "grid", gridTemplateColumns: "64px 120px 140px 120px 1fr", gap: 12, alignItems: "center" } as const
   return (
     /* Inline layout: the admin stylesheet only has the Tailwind classes Medusa's own screens use. */
-    <div style={{ display: "flex", flexDirection: "column", gap: 20, maxWidth: 640 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 20, maxWidth: 760 }}>
       <Text size="small" className="text-ui-fg-subtle">
         The fee is what a buyer pays per pack when they order a QP, ½ LB or LB pre-packed. It&apos;s added to the flower
         price (the buyer sees one price and its $/g); QuickBooks gets it as a separate &ldquo;Pre-pack service&rdquo; line.
+        Owner Stores buyers pay the Owner Stores fee instead (left blank, they pay the fee).
         Our cost is what a pack costs us (jar or bag + label). Buyers never see it; Analytics uses it for the packing profit.
         Switch buyers on from their customer page. Packs are split from the size&apos;s full weight (113 g in a QP,
         227 g in a ½ LB, 454 g in a LB); what the packs don&apos;t use ships in a labelled bag.
@@ -1084,6 +1101,7 @@ const PrepackForm = ({ rows, onSaved }: { rows: Record<string, SettingRow>; onSa
           <div style={grid}>
             <Label size="xsmall" weight="plus">Size</Label>
             <Label size="xsmall" weight="plus">Fee per pack</Label>
+            <Label size="xsmall" weight="plus">Owner Stores fee</Label>
             <Label size="xsmall" weight="plus">Our cost</Label>
             <Label size="xsmall" weight="plus">We make</Label>
           </div>
@@ -1092,16 +1110,29 @@ const PrepackForm = ({ rows, onSaved }: { rows: Record<string, SettingRow>; onSa
           const f = Number(fees[s.id])
           const c = (costs[s.id] ?? "").trim() === "" ? null : Number(costs[s.id])
           const made = c != null && Number.isFinite(f) && Number.isFinite(c) ? f - c : null
+          const oRaw = (ownerFees[s.id] ?? "").trim()
+          const o = oRaw === "" ? f : Number(oRaw)
+          const madeOwner = c != null && Number.isFinite(o) && Number.isFinite(c) ? o - c : null
+          const each = (n: number) => `${n < 0 ? "−" : ""}${money(Math.abs(n))}`
           return (
             <div key={s.id} style={grid}>
               <Text size="small">{s.label}</Text>
               <Input type="number" min={0} step="0.01" placeholder="0.00" value={fees[s.id] ?? ""}
                 onChange={(e) => setFees((p) => ({ ...p, [s.id]: e.target.value }))} />
+              <Input type="number" min={0} step="0.01" placeholder="Same as fee" value={ownerFees[s.id] ?? ""}
+                onChange={(e) => setOwnerFees((p) => ({ ...p, [s.id]: e.target.value }))} />
               <Input type="number" min={0} step="0.01" placeholder="Not set" value={costs[s.id] ?? ""}
                 onChange={(e) => setCosts((p) => ({ ...p, [s.id]: e.target.value }))} />
-              <Text size="small" className={made == null ? "text-ui-fg-muted" : made < 0 ? "text-ui-fg-error" : "text-ui-fg-base"}>
-                {made == null ? "—" : `${made < 0 ? "−" : ""}${money(Math.abs(made))} a pack`}
-              </Text>
+              <div style={{ display: "flex", flexDirection: "column" }}>
+                <Text size="small" className={made == null ? "text-ui-fg-muted" : made < 0 ? "text-ui-fg-error" : "text-ui-fg-base"}>
+                  {made == null ? "—" : `${each(made)} a pack`}
+                </Text>
+                {madeOwner != null && (
+                  <Text size="xsmall" className={madeOwner < 0 ? "text-ui-fg-error" : "text-ui-fg-subtle"}>
+                    Owner Stores {each(madeOwner)}
+                  </Text>
+                )}
+              </div>
             </div>
           )
         })}

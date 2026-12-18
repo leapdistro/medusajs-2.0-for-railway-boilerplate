@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { buildMeta, checkSplit, prepackSizes, readPrepackCosts, readPrepackMeta, readPrepackFees, type PrepackConfig } from "../prepack"
+import { buildMeta, checkSplit, prepackSizes, pricingModeOf, readPrepackCosts, readPrepackMeta, readPrepackFees, readPrepackOwnerFees, type PrepackConfig } from "../prepack"
 
 const FORMATS = [
   { id: "1g", label: "1g", weight_text: "1g" },
@@ -39,6 +39,41 @@ describe("pack sizes and fees", () => {
     assert.deepEqual(readPrepackCosts({ fees: { "3.5g": 1.25 } }), {})
     /* The buyer-facing sizes carry the fee only. */
     assert.equal("cost" in prepackSizes(FORMATS, saved)[1], false)
+  })
+})
+
+describe("Owner Stores fee", () => {
+  /* The live settings on 2026-12-17, with Owner Stores fees copied from Our cost. */
+  const LIVE = {
+    fees: { "1g": 0.25, "3.5g": 0.17, "7g": 0.17, "14g": 0.27, "28g": 0.27 },
+    owner_fees: { "1g": 0.13, "3.5g": 0.15, "7g": 0.15, "14g": 0.25, "28g": 0.25 },
+    costs: { "1g": 0.13, "3.5g": 0.15, "7g": 0.15, "14g": 0.25, "28g": 0.25 },
+  }
+  it("Owner Stores buyers pay their own fee; every other mode pays the standard fee", () => {
+    assert.deepEqual(prepackSizes(FORMATS, LIVE, "owner_stores").map((s) => s.fee), [0.13, 0.15, 0.15, 0.25, 0.25])
+    for (const mode of [null, undefined, "default", "tier_2", "tier_3", "distro"]) {
+      assert.deepEqual(prepackSizes(FORMATS, LIVE, mode).map((s) => s.fee), [0.25, 0.17, 0.17, 0.27, 0.27])
+    }
+  })
+  it("a blank Owner Stores fee charges them the standard fee", () => {
+    const partial = { fees: LIVE.fees, owner_fees: { "1g": 0.13, "7g": "", "14g": null } }
+    assert.deepEqual(readPrepackOwnerFees(partial), { "1g": 0.13 })
+    assert.deepEqual(prepackSizes(FORMATS, partial, "owner_stores").map((s) => s.fee), [0.13, 0.17, 0.17, 0.27, 0.27])
+    assert.deepEqual(prepackSizes(FORMATS, { fees: LIVE.fees }, "owner_stores").map((s) => s.fee), [0.25, 0.17, 0.17, 0.27, 0.27])
+  })
+  it("the split's fee follows the buyer's mode (QP: 20 × 3.5g + 4 × 7g)", () => {
+    const packs = { "3.5g": 20, "7g": 4 }
+    const std = checkSplit({ sizes: prepackSizes(FORMATS, LIVE, "default") }, 113, packs)
+    const own = checkSplit({ sizes: prepackSizes(FORMATS, LIVE, "owner_stores") }, 113, packs)
+    assert.ok(!("message" in std) && !("message" in own))
+    if ("message" in std || "message" in own) return
+    assert.equal(std.fee, 4.08)
+    assert.equal(own.fee, 3.6)
+  })
+  it("the mode is read from customer metadata", () => {
+    assert.equal(pricingModeOf({ pricing_mode: "owner_stores" }), "owner_stores")
+    assert.equal(pricingModeOf({}), null)
+    assert.equal(pricingModeOf(null), null)
   })
 })
 

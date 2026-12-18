@@ -1,5 +1,5 @@
 import type { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
-import { loadPrepackConfig, prepackCustomer, prepackVariant } from "../../../../lib/prepack"
+import { loadPrepackConfig, prepackCustomer, pricingModeOf, prepackVariant } from "../../../../lib/prepack"
 
 /**
  * GET /store/mbs/prepack[?variant_id=] — what the product page needs to
@@ -15,7 +15,7 @@ export const GET = async (req: MedusaRequest, res: MedusaResponse) => {
   const who = await prepackCustomer(req.scope, customerId)
   if ("message" in who) return res.json({ ok: true, enabled: false })
 
-  const config = await loadPrepackConfig(req.scope)
+  const config = await loadPrepackConfig(req.scope, pricingModeOf(who.customer.metadata))
   /* One variant (product page) or several (cart: variant_ids=a,b). */
   type Info = { id: string; pool_units: number; net_grams: number; eligible: boolean; reason: string | null }
   const ok = (id: unknown): id is string => typeof id === "string" && /^variant_[A-Za-z0-9]{6,64}$/.test(id)
