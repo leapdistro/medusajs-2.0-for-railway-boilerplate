@@ -22,22 +22,39 @@ const fmtG = (g: number) => `${Math.round(g * 10) / 10} g`
 /**
  * Order page → "Pre-pack" (owner, 2026-12-17): what the buyer chose when
  * they had bulk flower pre-packed (lib/prepack.ts), as the warehouse's job
- * list. One table per strain: each pack size with how many to weigh, the
- * grams, a "Print N" button (the same shelf label buyers print, via a
- * 30-minute link, with N labels in one print job, one per page) and a Packed tick;
- * then the leftover bag(s). Ticks are saved on the order. Hidden when the
- * order has no pre-packed line.
+ * list. One row per strain, tucked away (owner, 2026-12-18: an order with
+ * many strains was one long list of sizes): the row shows the strain, its
+ * size, how many packs and how far it is packed; opening it shows each pack
+ * size with how many to weigh, the grams, a "Print N" button (the same shelf
+ * label buyers print, via a 30-minute link, with N labels in one print job,
+ * one per page) and a Packed tick, then the leftover bag(s). A lone strain
+ * starts open. Ticks are saved on the order. Hidden when the order has no
+ * pre-packed line.
  */
+const Chevron = ({ open }: { open: boolean }) => (
+  <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"
+    style={{ flex: "0 0 auto", transform: open ? "rotate(90deg)" : "none", transition: "transform 120ms ease" }}>
+    <path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+)
+
 const OrderPrepackWidget = ({ data }: DetailWidgetProps<{ id: string }>) => {
   const [job, setJob] = useState<Job | null>(null)
   const [printing, setPrinting] = useState<string | null>(null)
+  /* Which strains are open. null until the job loads: then a lone strain
+   * opens, and with several all start tucked away. */
+  const [open, setOpen] = useState<Set<string> | null>(null)
 
   const load = useCallback(async () => {
     if (!data?.id) return
     try {
       const r = await fetch(`/admin/orders/${data.id}/prepack`, { credentials: "include", cache: "no-store" })
       const j = await r.json()
-      if (r.ok) setJob({ lines: j.lines ?? [], packed: j.packed ?? {} })
+      if (r.ok) {
+        const lines: Line[] = j.lines ?? []
+        setJob({ lines, packed: j.packed ?? {} })
+        setOpen((cur) => cur ?? new Set(lines.length === 1 ? [lines[0].id] : []))
+      }
     } catch { /* no panel */ }
   }, [data?.id])
   useEffect(() => { load() }, [load])
@@ -86,6 +103,14 @@ const OrderPrepackWidget = ({ data }: DetailWidgetProps<{ id: string }>) => {
     }
   }
 
+  const isOpen = (id: string) => !!open?.has(id)
+  const toggle = (id: string) => setOpen((cur) => {
+    const next = new Set(cur ?? [])
+    if (next.has(id)) next.delete(id); else next.add(id)
+    return next
+  })
+  const allOpen = job.lines.every((l) => isOpen(l.id))
+
   const totalPacks = job.lines.reduce((s, l) => s + l.packs.reduce((t, p) => t + p.count, 0), 0)
   const totalBags = job.lines.reduce((s, l) => s + l.bags, 0)
   const ticks = job.lines.reduce((s, l) => s + l.packs.length + (l.bags ? 1 : 0), 0)
@@ -101,14 +126,41 @@ const OrderPrepackWidget = ({ data }: DetailWidgetProps<{ id: string }>) => {
             {job.lines.length} {job.lines.length === 1 ? "strain" : "strains"} · {totalPacks} packs{totalBags ? ` + ${totalBags} ${totalBags === 1 ? "bag" : "bags"}` : ""}
           </Badge>
         </div>
-        <Text size="small" className="text-ui-fg-subtle">{done} of {ticks} packed</Text>
+        <div className="flex items-center gap-3">
+          <Text size="small" className="text-ui-fg-subtle">{done} of {ticks} packed</Text>
+          {job.lines.length > 1 && (
+            <Button size="small" variant="transparent"
+              onClick={() => setOpen(new Set(allOpen ? [] : job.lines.map((l) => l.id)))}>
+              {allOpen ? "Close all" : "Open all"}
+            </Button>
+          )}
+        </div>
       </div>
-      {job.lines.map((line) => (
-        <div key={line.id} className="px-6 py-4 flex flex-col gap-2">
-          <div className="flex items-baseline justify-between gap-3">
-            <Text size="small" weight="plus">{line.title}</Text>
-            <Text size="small" className="text-ui-fg-subtle">{line.units} × {line.size} · {fmtG(line.grams)} usable</Text>
-          </div>
+      {job.lines.map((line) => {
+        const shown = isOpen(line.id)
+        const linePacks = line.packs.reduce((t, p) => t + p.count, 0)
+        const lineTicks = line.packs.length + (line.bags ? 1 : 0)
+        const lineDone = line.packs.filter((p) => job.packed[line.id]?.[p.id]).length + (line.bags && job.packed[line.id]?.bag ? 1 : 0)
+        return (
+        <div key={line.id}>
+          <button type="button" onClick={() => toggle(line.id)} aria-expanded={shown} aria-controls={`pp-${line.id}`}
+            className="hover:bg-ui-bg-base-hover"
+            style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", padding: "12px 24px", textAlign: "left", cursor: "pointer", background: "none", border: 0 }}>
+            <span className="text-ui-fg-muted" style={{ display: "inline-flex" }}><Chevron open={shown} /></span>
+            <span style={{ flex: "1 1 auto", minWidth: 0 }}>
+              <Text size="small" weight="plus" as="span">{line.title}</Text>
+              <Text size="small" className="text-ui-fg-subtle" as="span"> · {line.units} × {line.size}</Text>
+            </span>
+            <Text size="small" className="text-ui-fg-subtle" as="span" style={{ whiteSpace: "nowrap" }}>
+              {linePacks} {linePacks === 1 ? "pack" : "packs"}{line.bags ? ` + ${line.bags} ${line.bags === 1 ? "bag" : "bags"}` : ""}
+            </Text>
+            <Badge color={lineDone === lineTicks ? "green" : lineDone > 0 ? "orange" : "grey"} size="2xsmall">
+              {lineDone === lineTicks ? "Packed" : `${lineDone} of ${lineTicks} packed`}
+            </Badge>
+          </button>
+          {shown && (
+          <div id={`pp-${line.id}`} className="flex flex-col gap-2" style={{ padding: "0 24px 16px 48px" }}>
+          <Text size="small" className="text-ui-fg-subtle">{fmtG(line.grams)} usable</Text>
           <table className="w-full" style={{ borderCollapse: "collapse" }}>
             <thead>
               <tr className="txt-compact-small text-ui-fg-subtle" style={{ textAlign: "left" }}>
@@ -150,8 +202,11 @@ const OrderPrepackWidget = ({ data }: DetailWidgetProps<{ id: string }>) => {
               )}
             </tbody>
           </table>
+          </div>
+          )}
         </div>
-      ))}
+        )
+      })}
     </Container>
   )
 }
