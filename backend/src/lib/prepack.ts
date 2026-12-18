@@ -143,6 +143,13 @@ export type PrepackVariant = {
 
 /** Is this variant a bulk size of a labelled category (flower QP / ½ LB / LB)? */
 export async function prepackVariant(scope: any, variantId: string, config: PrepackConfig): Promise<PrepackVariant | null> {
+  return (await prepackVariants(scope, [variantId], config)).get(variantId) ?? null
+}
+
+/** prepackVariant for many variants in one query (catalog grid / bulk view, cart). */
+export async function prepackVariants(scope: any, variantIds: string[], config: PrepackConfig): Promise<Map<string, PrepackVariant>> {
+  const out = new Map<string, PrepackVariant>()
+  if (!variantIds.length) return out
   const query = scope.resolve(ContainerRegistrationKeys.QUERY)
   const [{ data }, tree] = await Promise.all([
     query.graph({
@@ -151,22 +158,23 @@ export async function prepackVariant(scope: any, variantId: string, config: Prep
         "id", "metadata", "product_id", "product.status", "product.categories.id",
         "inventory_items.required_quantity",
       ],
-      filters: { id: variantId },
+      filters: { id: variantIds },
     }),
     loadCategoryTree(query),
   ])
-  const v = (data as any[])[0]
-  if (!v) return null
-  const path = productPath(tree, (v.product?.categories ?? []).map((c: any) => c.id))
-  const poolUnits = Number(v.inventory_items?.[0]?.required_quantity) || 1
-  const netGrams = Number(v.metadata?.net_grams) || 0
   const largest = Math.max(0, ...config.sizes.map((s) => s.grams))
-  let refused: string | null = null
-  if (v.product?.status !== "published") refused = "This product isn't available"
-  else if (setting(path, "labels") !== true) refused = "This product can't be pre-packed"
-  else if (!(netGrams > 0) || netGrams / poolUnits <= largest) refused = "Only bulk sizes can be pre-packed"
-  else if (!config.sizes.length) refused = "Pre-pack sizes aren't set up yet"
-  return { id: v.id, product_id: v.product_id, pool_units: poolUnits, net_grams: netGrams, refused }
+  for (const v of (data as any[]) ?? []) {
+    const path = productPath(tree, (v.product?.categories ?? []).map((c: any) => c.id))
+    const poolUnits = Number(v.inventory_items?.[0]?.required_quantity) || 1
+    const netGrams = Number(v.metadata?.net_grams) || 0
+    let refused: string | null = null
+    if (v.product?.status !== "published") refused = "This product isn't available"
+    else if (setting(path, "labels") !== true) refused = "This product can't be pre-packed"
+    else if (!(netGrams > 0) || netGrams / poolUnits <= largest) refused = "Only bulk sizes can be pre-packed"
+    else if (!config.sizes.length) refused = "Pre-pack sizes aren't set up yet"
+    out.set(v.id, { id: v.id, product_id: v.product_id, pool_units: poolUnits, net_grams: netGrams, refused })
+  }
+  return out
 }
 
 /**

@@ -1,12 +1,13 @@
 import type { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
-import { loadPrepackConfig, prepackCustomer, pricingModeOf, prepackVariant } from "../../../../lib/prepack"
+import { loadPrepackConfig, prepackCustomer, pricingModeOf, prepackVariants } from "../../../../lib/prepack"
 
 /**
  * GET /store/mbs/prepack[?variant_id=] — what the product page needs to
  * offer pre-packing (lib/prepack.ts): the pack sizes with their fees,
  * the buyer's last split ("Same as last
  * time"), and for a variant whether it can be pre-packed and its pool
- * units. Buyers without the switch get { enabled: false } (never an error
+ * units (?variant_ids=a,b,… for up to 200: the cart, catalog grid and bulk
+ * view). Buyers without the switch get { enabled: false } (never an error
  * page: the product page just shows no choice).
  */
 export const GET = async (req: MedusaRequest, res: MedusaResponse) => {
@@ -21,13 +22,14 @@ export const GET = async (req: MedusaRequest, res: MedusaResponse) => {
   const ok = (id: unknown): id is string => typeof id === "string" && /^variant_[A-Za-z0-9]{6,64}$/.test(id)
   const one = ok(req.query.variant_id) ? req.query.variant_id : null
   const many = typeof req.query.variant_ids === "string"
-    ? [...new Set(req.query.variant_ids.split(",").map((s) => s.trim()).filter(ok))].slice(0, 50)
+    ? [...new Set(req.query.variant_ids.split(",").map((s) => s.trim()).filter(ok))].slice(0, 200)
     : []
   const infos = new Map<string, Info>()
-  await Promise.all([...new Set([...(one ? [one] : []), ...many])].map(async (id) => {
-    const v = await prepackVariant(req.scope, id, config).catch(() => null)
-    if (v) infos.set(id, { id: v.id, pool_units: v.pool_units, net_grams: v.net_grams, eligible: !v.refused, reason: v.refused })
-  }))
+  /* One query for all of them (catalog grid / bulk view ask for a page at a time). */
+  const found = await prepackVariants(req.scope, [...new Set([...(one ? [one] : []), ...many])], config).catch(() => new Map())
+  for (const v of found.values()) {
+    infos.set(v.id, { id: v.id, pool_units: v.pool_units, net_grams: v.net_grams, eligible: !v.refused, reason: v.refused })
+  }
   const variant = one ? infos.get(one) ?? null : null
   const last = who.customer.metadata.prepack_last
   return res.json({
