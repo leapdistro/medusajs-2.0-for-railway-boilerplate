@@ -4,6 +4,7 @@ import { addToCartWorkflow, deleteLineItemsWorkflow, updateLineItemInCartWorkflo
 import {
   buildMeta, buyerUnitPrice, checkSplit, loadPrepackConfig, prepackCustomer, pricingModeOf, prepackVariant, readPrepackMeta,
 } from "../../../../../../lib/prepack"
+import { cartStock, NEW_LINE, shortLineMessage } from "../../../../../../lib/pool-stock"
 
 /**
  * POST /store/mbs/carts/:id/prepack — the only way a pre-packed line gets
@@ -79,6 +80,20 @@ export const POST = async (req: MedusaRequest, res: MedusaResponse) => {
 
   const base = await buyerUnitPrice(req.scope, variantId, who.customer.groupIds)
   if (base == null) return res.status(400).json({ ok: false, message: "No price for this size" })
+
+  /* Shared stock (lib/pool-stock.ts): this route runs the cart workflows
+   * itself, so the check on Medusa's line-item routes doesn't see it. A
+   * new line, or a line whose quantity goes up, must fit with the rest of
+   * the cart. */
+  if (!line || quantity > Number(line.quantity)) {
+    try {
+      const stock = await cartStock(req.scope, cart.id, line ? { kind: "set", lineId: line.id, quantity } : { kind: "add", variantId, quantity })
+      const checked = stock.lines.find((l) => l.id === (line ? line.id : NEW_LINE))
+      if (checked?.short) return res.status(409).json({ ok: false, message: shortLineMessage(checked) })
+    } catch (e: any) {
+      logger.warn(`[prepack] ${cart.id} stock not checked: ${e?.message}`)
+    }
+  }
 
   const prepack = buildMeta(split, base, variant.pool_units, variant.net_grams)
   const unitPrice = Math.round((base + split.fee) * 100) / 100

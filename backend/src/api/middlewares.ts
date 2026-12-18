@@ -1,7 +1,84 @@
 import multer from "multer"
 import sharp from "sharp"
 import { defineMiddlewares, type MedusaNextFunction, type MedusaRequest, type MedusaResponse } from "@medusajs/framework/http"
+import { ContainerRegistrationKeys } from "@medusajs/framework/utils"
 import { qboSettledGuard } from "../lib/qbo-settled-guard"
+import { cartStock, NEW_LINE, shortCartMessage, shortLineMessage, withStockLocks, type CartChange } from "../lib/pool-stock"
+
+/* Shared-stock check (lib/pool-stock.ts) on Medusa's own cart routes, so
+ * no way of adding to a cart or raising a quantity can skip it. Medusa
+ * checks each line alone; sizes of one product share one stock item.
+ * A check that can't be made lets the request through: Medusa's own
+ * check still runs, and the order-placement guard below is the last word. */
+const refuseStock = (res: MedusaResponse, message: string, status = 400) =>
+  res.status(status).json({ message, type: "not_allowed", code: "insufficient_inventory" })
+
+function guardCartStock(kind: "add" | "set") {
+  return async (req: MedusaRequest, res: MedusaResponse, next: MedusaNextFunction) => {
+    const body = (req.body ?? {}) as { variant_id?: unknown; quantity?: unknown }
+    const quantity = Number(body.quantity)
+    /* No quantity (a metadata-only change) or a removal (0): nothing to check. */
+    if (body.quantity == null || !Number.isFinite(quantity) || quantity < 1) return next()
+    let change: CartChange
+    if (kind === "add") {
+      if (typeof body.variant_id !== "string" || !body.variant_id) return next()
+      change = { kind: "add", variantId: body.variant_id, quantity }
+    } else {
+      change = { kind: "set", lineId: req.params.line_id, quantity }
+    }
+    try {
+      const lineId = change.kind === "add" ? NEW_LINE : change.lineId
+      const after = await cartStock(req.scope, req.params.id, change)
+      const line = after.lines.find((l) => l.id === lineId)
+      /* Lowering a quantity is always allowed, even when it still doesn't
+       * fit: it's how a buyer fixes a cart after stock dropped. */
+      if (line?.short && quantity > (after.was ?? 0)) return refuseStock(res, shortLineMessage(line))
+    } catch (e: any) {
+      req.scope.resolve(ContainerRegistrationKeys.LOGGER).warn(`[pool-stock] cart ${req.params.id} not checked: ${e?.message}`)
+    }
+    return next()
+  }
+}
+
+/* Placing the order: the whole cart is checked again, and checkouts that
+ * draw on the same stock go one at a time, held until Medusa has answered
+ * (by then the order's stock is reserved), so two orders can't both take
+ * the last of a strain. */
+async function guardCheckoutStock(req: MedusaRequest, res: MedusaResponse, next: MedusaNextFunction) {
+  const logger = req.scope.resolve(ContainerRegistrationKeys.LOGGER)
+  let keys: string[]
+  try {
+    const first = await cartStock(req.scope, req.params.id)
+    if (first.completed) return next()
+    keys = first.pools.map((p) => p.item)
+  } catch (e: any) {
+    logger.warn(`[pool-stock] checkout ${req.params.id} not checked: ${e?.message}`)
+    return next()
+  }
+  if (!keys.length) return next()
+  let passed = false
+  try {
+    await withStockLocks(keys, async () => {
+      const stock = await cartStock(req.scope, req.params.id)
+      if (!stock.ok) {
+        logger.info(`[pool-stock] checkout ${req.params.id} refused: ${shortCartMessage(stock)}`)
+        refuseStock(res, shortCartMessage(stock), 409)
+        return
+      }
+      passed = true
+      await new Promise<void>((done) => {
+        const timer = setTimeout(done, 60000)
+        const end = () => { clearTimeout(timer); done() }
+        res.once("finish", end)
+        res.once("close", end)
+        next()
+      })
+    })
+  } catch (e: any) {
+    logger.warn(`[pool-stock] checkout ${req.params.id} guard failed: ${e?.message}`)
+    if (!passed && !res.headersSent) return next()
+  }
+}
 
 /* Pre-packed lines (lib/prepack.ts) carry a checked split and a price
  * that includes the packing fee; only /store/mbs/carts/:id/prepack may
@@ -159,11 +236,9 @@ const ORDER_CHANGE_ROUTES = [
 
 export default defineMiddlewares({
   routes: [
-    ...["/store/carts/:id/line-items", "/store/carts/:id/line-items/:line_id"].map((matcher) => ({
-      matcher,
-      method: "POST" as const,
-      middlewares: [refuseClientPrepack],
-    })),
+    { matcher: "/store/carts/:id/line-items", method: "POST", middlewares: [refuseClientPrepack, guardCartStock("add")] },
+    { matcher: "/store/carts/:id/line-items/:line_id", method: "POST", middlewares: [refuseClientPrepack, guardCartStock("set")] },
+    { matcher: "/store/carts/:id/complete", method: "POST", middlewares: [guardCheckoutStock] },
     ...ORDER_CHANGE_ROUTES.map((matcher) => ({
       matcher,
       method: "POST" as const,
