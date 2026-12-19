@@ -58,7 +58,7 @@ export function QboBill({ historyId, size = "base", onChange }: {
       toast.success(append ? `Added to Bill ${json.billId}` : "Pushed to QuickBooks", {
         description: append
           ? `${json.added} line(s)${json.billTotal != null ? ` · Bill total $${Number(json.billTotal).toLocaleString(undefined, { minimumFractionDigits: 2 })}` : ""}`
-          : `Bill ${json.billId} · ${json.lines} line(s)`,
+          : json.adopted ? String(json.note ?? `Bill ${json.billId} was already in QuickBooks`) : `Bill ${json.billId} · ${json.lines} line(s)`,
       })
       await load()
       onChange?.()

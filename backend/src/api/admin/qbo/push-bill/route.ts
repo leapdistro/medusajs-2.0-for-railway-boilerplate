@@ -8,9 +8,10 @@ import {
   findOrCreateVendor,
   getActiveVendor,
   getDefaultAccounts,
-  readEntity,
   resolveCategoryChain,
+  billsByDocNumber,
 } from "../../../../lib/qbo-api"
+import { repointReceivingBill, resolveReceivingBill } from "../../../../lib/receiving-bill"
 import { QBO_CONNECTION_MODULE } from "../../../../modules/qbo-connection"
 import { RECEIVING_HISTORY_MODULE } from "../../../../modules/receiving-history"
 import { sendFeedNotification } from "../../../../lib/feed-notification"
@@ -104,6 +105,12 @@ async function stampBilled(history: any, record: any, billId: string, onBill: Li
  *
  * Idempotency: if the receiving already has qbo_bill_id set, returns 409
  * with the existing id (and `unbilled`, the lines not on it yet).
+ * One push per receiving at a time (2026-12-18: two pushes 29 seconds
+ * apart, from two admins, both passed that check while the first was still
+ * building its 24 lines, and made Bills 1991 and 1992). The second caller
+ * gets 409. And before a Bill is created, QuickBooks is asked for a live
+ * Bill with this invoice number: if there is one, it is adopted instead of
+ * making a second (covers a restart or a second server mid-push).
  *
  * { historyId, append: true } adds the lines that aren't on the Bill yet
  * (saved later under the same invoice + supplier) to that Bill, dated as
@@ -112,7 +119,26 @@ async function stampBilled(history: any, record: any, billId: string, onBill: Li
  * when the Bill has an item with its name. `preview: true` with append
  * lists those lines and writes nothing.
  */
+/* Receivings with a push in flight (this process). */
+const pushing = new Set<string>()
+
 export async function POST(req: MedusaRequest, res: MedusaResponse) {
+  const historyId = String(((req.body ?? {}) as { historyId?: unknown }).historyId ?? "")
+  const preview = ((req.body ?? {}) as { preview?: unknown }).preview === true
+  if (historyId && !preview) {
+    if (pushing.has(historyId)) {
+      return res.status(409).json({ ok: false, error: "This receiving is being pushed to QuickBooks right now. Give it a minute, then reload the page." })
+    }
+    pushing.add(historyId)
+  }
+  try {
+    return await push(req, res)
+  } finally {
+    if (historyId && !preview) pushing.delete(historyId)
+  }
+}
+
+async function push(req: MedusaRequest, res: MedusaResponse) {
   const logger = req.scope.resolve(ContainerRegistrationKeys.LOGGER)
   const qbo: any = req.scope.resolve(QBO_CONNECTION_MODULE)
   const history: any = req.scope.resolve(RECEIVING_HISTORY_MODULE)
@@ -309,9 +335,22 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
     }
 
     if (append) {
-      const billId = String(record.qbo_bill_id)
-      const current = await readEntity(qbo, conn, "Bill", billId)
-      if (!current?.Id) throw new Error(`Bill ${billId} wasn't found in QuickBooks`)
+      /* The Bill as QuickBooks has it. If the stored one was deleted there
+       * and another carries this invoice number, that is the Bill now. */
+      const found = await resolveReceivingBill(qbo, conn, record)
+      if (found.state === "gone") throw new Error(`Bill ${found.was} was deleted in QuickBooks and no other Bill carries invoice ${record.invoice_number}. Use Push to QuickBooks to bill this receiving again.`)
+      if (found.state === "ambiguous") throw new Error(`Bill ${found.was} was deleted in QuickBooks and ${found.ids.length} Bills carry invoice ${record.invoice_number} (${found.ids.join(", ")}). Delete the extra one in QuickBooks first.`)
+      if (found.state === "not-pushed") throw new Error("This receiving has no Bill yet: push it instead.")
+      const current = found.bill
+      const billId = String(current.Id)
+      if (found.state === "replaced") {
+        logger.warn(`[qbo/push-bill] receiving ${record.id}: Bill ${found.was} is gone from QuickBooks; using Bill ${billId} (same invoice number)`)
+        if (!body.preview) {
+          await repointReceivingBill(history, record.id, found.was, billId)
+          record.qbo_bill_id = billId
+          record.line_results = (await history.retrieveReceivingRecord(record.id)).line_results
+        }
+      }
       const onBill = billedMatcher(record, current)
       const toAdd = usable.filter((l) => !onBill(l))
       if (body.preview) {
@@ -339,6 +378,26 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
       await history.updateReceivingRecords({ id: record.id, qbo_push_error: null, qbo_push_error_at: null })
       logger.info(`[qbo/push-bill] receiving ${record.id}: added ${added.length} line(s) to Bill ${billId} (now $${updated.total})`)
       return res.json({ ok: true, billId, added: added.length, billTotal: updated.total, billUrl: billPublicUrl(conn.environment, conn.realm_id, billId) })
+    }
+
+    /* Never a second Bill for one receiving: if QuickBooks already has a
+     * live Bill that an earlier push of THIS receiving made (same number
+     * and vendor, our memo with this receiving's id), adopt it. A Bill
+     * someone typed in by hand under the same number is not ours: it has
+     * no stock lines, so the push goes ahead as before. */
+    const already = (await billsByDocNumber(qbo, conn, String(record.invoice_number)))
+      .filter((b) => b?.Id && String(b?.VendorRef?.value ?? "") === String(vendor.id) && String(b?.PrivateNote ?? "").includes(`MBS receiving #${record.id}`))
+    if (already.length > 0) {
+      const adopt = already[0]
+      const nowIso = new Date().toISOString()
+      await stampBilled(history, record, String(adopt.Id), usable)
+      await history.updateReceivingRecords({ id: record.id, qbo_bill_id: String(adopt.Id), qbo_pushed_at: record.qbo_pushed_at ?? nowIso, qbo_push_error: null, qbo_push_error_at: null })
+      logger.warn(`[qbo/push-bill] receiving ${record.id}: QuickBooks already has Bill ${adopt.Id} for invoice ${record.invoice_number}; adopted it, no new Bill made${already.length > 1 ? ` (${already.length} Bills carry this number: ${already.map((b) => b.Id).join(", ")})` : ""}`)
+      return res.json({
+        ok: true, billId: String(adopt.Id), adopted: true, lines: usable.length,
+        billUrl: billPublicUrl(conn.environment, conn.realm_id, String(adopt.Id)),
+        note: `QuickBooks already had Bill ${adopt.Id} for this invoice number, so no second Bill was made.`,
+      })
     }
 
     const billLines = []

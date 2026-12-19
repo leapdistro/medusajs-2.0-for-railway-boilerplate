@@ -4,6 +4,7 @@ import { MBS_ATTRIBUTES_MODULE } from "../modules/mbs-attributes"
 import { QBO_CONNECTION_MODULE } from "../modules/qbo-connection"
 import { RECEIVING_HISTORY_MODULE } from "../modules/receiving-history"
 import { findOrCreateItem, getDefaultAccounts, itemsBySku, readBill, resolveCategoryChain, updateBillLines } from "./qbo-api"
+import { repointReceivingBill, resolveReceivingBill } from "./receiving-bill"
 import { TierSwitchError, planTierSwitch, tierOptions, type ExistingProduct } from "./tier-switch"
 
 /**
@@ -12,9 +13,14 @@ import { TierSwitchError, planTierSwitch, tierOptions, type ExistingProduct } fr
  * Classic and in Exotic) moves this receiving's stock into that product
  * instead of making a second one.
  *
- *   - Stock: all of the source's stock moves to the target's stock item;
- *     the target's landed cost becomes the weighted average. Refused if
- *     any of the source's stock is reserved by an open order.
+ *   - Stock: THIS RECEIVING'S quantity moves to the target's stock item
+ *     (owner, 2026-12-18: 17 of today's 24 strains were restocks; moving a
+ *     restocked product's whole shelf also moved stock that came in on an
+ *     older receiving, whose Bill stayed on the old QuickBooks item). The
+ *     target's landed cost becomes the weighted average. Refused unless
+ *     all of this receiving's quantity is still on the shelf and free
+ *     (nothing sold or held by an open order), so the Bill line moves
+ *     whole and QuickBooks matches Medusa unit for unit.
  *   - Lab data: the source's COA / batch / lab figures (this receiving's)
  *     replace the target's where the source has them, as a restock does.
  *   - Receiving: this receiving's lines for the source point at the
@@ -22,9 +28,15 @@ import { TierSwitchError, planTierSwitch, tierOptions, type ExistingProduct } fr
  *   - QuickBooks: if this receiving's Bill is pushed, its lines on the
  *     source's item move to the target's item (made, like a Bill push
  *     makes it, if the target never had one). No other change in QBO.
- *   - The source product is deleted (soft: past orders keep it; Medusa's
- *     restore brings it back) with its stock item; its address is kept
- *     on the target so old links and printed COA codes redirect.
+ *     The Bill is checked against QuickBooks first (lib/receiving-bill.ts):
+ *     a stored Bill that was deleted there is replaced by the live Bill
+ *     with this invoice number, or the receiving goes back to "not pushed".
+ *   - The source product: when this receiving is all there is to it (no
+ *     other receiving, nothing left on the shelf) it is deleted (soft:
+ *     past orders keep it; Medusa's restore brings it back) with its
+ *     stock item, and its address is kept on the target so old links and
+ *     printed COA codes redirect. Otherwise it stays listed with what is
+ *     left: it is still a real product of its tier.
  *   - Group and Owner prices re-apply (`receiving.tier_changed`).
  *
  * Everything is checked first; QuickBooks changes before Medusa; if a
@@ -32,17 +44,26 @@ import { TierSwitchError, planTierSwitch, tierOptions, type ExistingProduct } fr
  */
 
 export type CombinePlan = {
-  source: { id: string; title: string; handle: string; tier: string; inventoryItemId: string; baseSku: string; stocked: number; landed: number | null; attrsId: string | null }
+  source: {
+    id: string; title: string; handle: string; tier: string; inventoryItemId: string; baseSku: string
+    /** On the shelf now, and what this receiving brought in (= what moves). */
+    stocked: number; moved: number; remaining: number
+    /** Stays listed (other stock or another receiving) instead of being removed. */
+    kept: boolean
+    unit: string
+    landed: number | null; attrsId: string | null
+  }
   target: { id: string; title: string; handle: string; tier: string; tierKey: string; inventoryItemId: string; baseSku: string; stocked: number; landed: number | null; attrsId: string | null }
   locationId: string
   landedAfter: number | null
   attributes: Record<string, { from: any; to: any }>
-  history: { id: string; invoice: string; lines: number; billId: string | null }
+  /** billWas: the Bill id the receiving pointed at when QuickBooks no longer has it. */
+  history: { id: string; invoice: string; lines: number; billId: string | null; billWas?: string }
   categoryPath: string[]
   profileKey: string
   qbo:
     | { status: "repoint"; billId: string; sourceItemId: string; target: { id: string; name: string } | { create: true; name: string }; lineIds: string[] }
-    | { status: "none" | "not-connected" | "not-pushed" }
+    | { status: "none" | "not-connected" | "not-pushed" | "bill-gone" }
 }
 
 const LAB_FIELDS = ["coa_url", "batch_id", "thca_percent", "total_cannabinoids_percent", "cbd_percent", "cbg_percent", "d9_percent", "thcp_percent", "potency"] as const
@@ -100,17 +121,46 @@ export async function planCombine(container: any, sourceId: string, toKey: strin
   if (src.levels.length > 1) throw new TierSwitchError(`"${src.p.title}" has stock at more than one location; combine it by hand.`)
   const sLevel = levelAt(src.levels, locationId)
   const tLevel = levelAt(tgt.levels, locationId)
-  const reserved = Number(sLevel?.reserved_quantity ?? 0)
-  if (reserved > 0) {
-    throw new TierSwitchError(`${reserved} of "${src.p.title}"'s stock is reserved by open orders. Fulfil or cancel them first, then add it to the ${existing.title} in the other tier.`, 409)
-  }
   const sStocked = Number(sLevel?.stocked_quantity ?? 0)
   const tStocked = Number(tLevel?.stocked_quantity ?? 0)
+  const reserved = Number(sLevel?.reserved_quantity ?? 0)
+
+  /* This receiving: its lines for the source product, and their quantity. */
+  const historySvc: any = container.resolve(RECEIVING_HISTORY_MODULE)
+  const record = await historySvc.retrieveReceivingRecord(historyId).catch(() => null)
+  if (!record) throw new TierSwitchError("Receiving not found.", 404)
+  const lines = ((record.line_results ?? []) as any[]).filter((l) => l.productId === sourceId)
+  if (!lines.length) throw new TierSwitchError(`This receiving has no line for "${src.p.title}".`)
+  const unit = String(lines[0].poolUnitLabel ?? "units")
+  const moved = lines.reduce((t, l) => t + (Number(l.qtyQps) || 0), 0)
+  if (!(moved > 0)) throw new TierSwitchError(`This receiving brought in no "${src.p.title}" to move.`)
+  /* All of it has to be there and free: the Bill line moves whole, so a
+   * partly sold delivery would leave QuickBooks and Medusa apart. */
+  const free = Math.max(0, sStocked - reserved)
+  if (moved > free) {
+    const why = [sStocked < moved ? `${sStocked} left on the shelf` : null, reserved > 0 ? `${reserved} held by open orders` : null].filter(Boolean).join(", ")
+    throw new TierSwitchError(
+      `This receiving brought in ${moved} ${unit} of "${src.p.title}", but only ${free} can move now (${why}). `
+      + `Its tier can be changed only while all ${moved} are still on the shelf and not on an open order.`, 409)
+  }
+  const remaining = sStocked - moved
+  /* Is the source more than this receiving? (Another receiving brought it in too.) */
+  const pg: any = container.resolve(ContainerRegistrationKeys.PG_CONNECTION)
+  const { rows: otherRows } = await pg.raw(
+    `select count(*)::int as n from receiving_record r, jsonb_array_elements(r.line_results) l
+      where r.deleted_at is null and r.id <> ? and l->>'productId' = ?`,
+    [historyId, sourceId],
+  )
+  const kept = remaining > 0 || Number(otherRows?.[0]?.n ?? 0) > 0
+
   const sLanded = n(src.inv.metadata?.landed_per_qp)
   const tLanded = n(tgt.inv.metadata?.landed_per_qp)
-  const landedAfter = sStocked + tStocked > 0 && (sLanded != null || tLanded != null)
-    ? ((sLanded ?? tLanded ?? 0) * sStocked + (tLanded ?? sLanded ?? 0) * tStocked) / (sStocked + tStocked)
-    : (sLanded ?? tLanded)
+  /* What this receiving paid a unit (its lines), else the source's cost. */
+  const lineCost = lines.reduce((t, l) => t + (Number(l.qtyQps) || 0) * (Number(l.landedPerQp) || 0), 0)
+  const movedLanded = lineCost > 0 ? lineCost / moved : sLanded
+  const landedAfter = movedLanded != null || tLanded != null
+    ? ((movedLanded ?? tLanded ?? 0) * moved + (tLanded ?? movedLanded ?? 0) * tStocked) / (moved + tStocked)
+    : null
 
   /* Lab data: the source's (this receiving's) where it has a value. */
   const sa = (src.p.product_attributes ?? {}) as Record<string, any>
@@ -120,55 +170,71 @@ export async function planCombine(container: any, sourceId: string, toKey: strin
     if (sa[f] != null && sa[f] !== "" && sa[f] !== ta[f]) attributes[f] = { from: ta[f] ?? null, to: sa[f] }
   }
 
-  /* This receiving: its lines for the source product. */
-  const historySvc: any = container.resolve(RECEIVING_HISTORY_MODULE)
-  const record = await historySvc.retrieveReceivingRecord(historyId).catch(() => null)
-  if (!record) throw new TierSwitchError("Receiving not found.", 404)
-  const lines = ((record.line_results ?? []) as any[]).filter((l) => l.productId === sourceId)
-  if (!lines.length) throw new TierSwitchError(`This receiving has no line for "${src.p.title}".`)
   categoryPath = [...(lines[0].categoryPath ?? []).slice(0, -1), toTier.medusaName]
 
-  /* QuickBooks: Bill lines on the source's item move to the target's. */
+  /* QuickBooks: Bill lines on the source's item move to the target's.
+   * The receiving's Bill is checked against QuickBooks first. */
+  const logger = container.resolve(ContainerRegistrationKeys.LOGGER)
   let qboPlan: CombinePlan["qbo"] = { status: "not-connected" }
+  let billId: string | null = record.qbo_bill_id ? String(record.qbo_bill_id) : null
+  let billWas: string | undefined
   const qbo: any = container.resolve(QBO_CONNECTION_MODULE)
   const [conn] = await qbo.listQboConnections({}, { take: 1 })
   if (conn) {
     if (!record.qbo_bill_id) {
       qboPlan = { status: "not-pushed" }
     } else {
+      let found: Awaited<ReturnType<typeof resolveReceivingBill>>
+      let sItems: any[], tItems: any[]
       try {
-        const [sItems, tItems, bill] = await Promise.all([
+        ;[sItems, tItems, found] = await Promise.all([
           itemsBySku(qbo, conn, String(src.inv.sku)),
           itemsBySku(qbo, conn, String(tgt.inv.sku)),
-          readBill(qbo, conn, String(record.qbo_bill_id)),
+          resolveReceivingBill(qbo, conn, record),
         ])
+      } catch (e: any) {
+        logger.warn(`[tier-combine] QuickBooks read failed (receiving ${record.id}, Bill ${record.qbo_bill_id}): ${e?.message}`)
+        throw new TierSwitchError("QuickBooks couldn't be reached just now. Nothing was changed; try again in a minute.", 503)
+      }
+      if (found.state === "ambiguous") {
+        throw new TierSwitchError(
+          `QuickBooks no longer has Bill ${found.was} for this receiving, and ${found.ids.length} Bills carry its number ${record.invoice_number} (${found.ids.join(", ")}). `
+          + `Delete the extra one in QuickBooks, then try again. Nothing was changed.`, 409)
+      }
+      if (found.state === "gone") {
+        /* Deleted in QuickBooks and nothing took its place: nothing to move
+         * there. The receiving goes back to "not pushed". */
+        logger.warn(`[tier-combine] receiving ${record.id}: Bill ${found.was} is gone from QuickBooks and no Bill carries ${record.invoice_number}`)
+        qboPlan = { status: "bill-gone" }
+        billWas = found.was; billId = null
+      } else if (found.state === "ok" || found.state === "replaced") {
+        const bill = found.bill
+        if (found.state === "replaced") {
+          logger.warn(`[tier-combine] receiving ${record.id}: Bill ${found.was} is gone from QuickBooks; Bill ${bill.Id} carries ${record.invoice_number}`)
+          billWas = found.was
+        }
+        billId = String(bill.Id)
         const sItem = sItems[0]
-        if (!sItem) {
-          qboPlan = { status: "none" }
-        } else {
-          const lineIds = ((bill?.Line ?? []) as any[])
-            .filter((l) => l?.ItemBasedExpenseLineDetail?.ItemRef?.value === String(sItem.Id))
-            .map((l) => String(l.Id))
-          if (!lineIds.length) {
-            qboPlan = { status: "none" }
-          } else {
-            qboPlan = {
-              status: "repoint", billId: String(record.qbo_bill_id), sourceItemId: String(sItem.Id), lineIds,
+        const lineIds = sItem
+          ? ((bill?.Line ?? []) as any[])
+              .filter((l) => l?.ItemBasedExpenseLineDetail?.ItemRef?.value === String(sItem.Id))
+              .map((l) => String(l.Id))
+          : []
+        qboPlan = !sItem || !lineIds.length
+          ? { status: "none" }
+          : {
+              status: "repoint", billId, sourceItemId: String(sItem.Id), lineIds,
               target: tItems[0] ? { id: String(tItems[0].Id), name: String(tItems[0].Name) } : { create: true, name: existing.title },
             }
-          }
-        }
-      } catch (e: any) {
-        throw new TierSwitchError(`QuickBooks didn't answer (${e?.message ?? "error"}). Nothing was changed; try again in a minute.`, 503)
       }
     }
   }
 
   return {
-    source: { id: src.p.id, title: src.p.title, handle: src.p.handle, tier: lines[0].tierLabel ?? "", inventoryItemId: src.inv.id, baseSku: String(src.inv.sku), stocked: sStocked, landed: sLanded, attrsId: sa.id ?? null },
+    source: { id: src.p.id, title: src.p.title, handle: src.p.handle, tier: lines[0].tierLabel ?? "", inventoryItemId: src.inv.id, baseSku: String(src.inv.sku), stocked: sStocked, moved, remaining, kept, unit, landed: sLanded, attrsId: sa.id ?? null },
     target: { id: tgt.p.id, title: tgt.p.title, handle: tgt.p.handle, tier: targetTierLabel, tierKey: toKey, inventoryItemId: tgt.inv.id, baseSku: String(tgt.inv.sku), stocked: tStocked, landed: tLanded, attrsId: ta.id ?? null },
     locationId, landedAfter, attributes,
-    history: { id: record.id, invoice: record.invoice_number, lines: lines.length, billId: record.qbo_bill_id ?? null },
+    history: { id: record.id, invoice: record.invoice_number, lines: lines.length, billId, ...(billWas ? { billWas } : {}) },
     categoryPath, profileKey, qbo: qboPlan,
   }
 }
@@ -176,7 +242,10 @@ export async function planCombine(container: any, sourceId: string, toKey: strin
 export async function applyCombine(container: any, plan: CombinePlan, by: { userId: string | null; name?: string | null }): Promise<{ note: string }> {
   const logger = container.resolve(ContainerRegistrationKeys.LOGGER)
   const undo: Array<() => Promise<void>> = []
-  let note = plan.qbo.status === "repoint" ? "" : plan.qbo.status === "not-pushed" ? "The Bill isn't pushed yet; it will push to the existing item." : "No QuickBooks change needed."
+  let note = plan.qbo.status === "repoint" ? ""
+    : plan.qbo.status === "not-pushed" ? "The Bill isn't pushed yet; it will push to the existing item."
+    : plan.qbo.status === "bill-gone" ? `Bill ${plan.history.billWas} was deleted in QuickBooks, so nothing moved there; this receiving is marked not pushed. Push it again from its page.`
+    : "No QuickBooks change needed."
 
   /* 1. QuickBooks: move the Bill lines to the target's item. */
   if (plan.qbo.status === "repoint") {
@@ -214,10 +283,10 @@ export async function applyCombine(container: any, plan: CombinePlan, by: { user
   const pg: any = container.resolve(ContainerRegistrationKeys.PG_CONNECTION)
   const s = plan.source, t = plan.target
   try {
-    /* 2. Stock: target += source, source = 0. */
-    await inventory.updateInventoryLevels([{ inventory_item_id: t.inventoryItemId, location_id: plan.locationId, stocked_quantity: t.stocked + s.stocked }])
+    /* 2. Stock: this receiving's quantity moves; the rest stays. */
+    await inventory.updateInventoryLevels([{ inventory_item_id: t.inventoryItemId, location_id: plan.locationId, stocked_quantity: t.stocked + s.moved }])
     undo.push(() => inventory.updateInventoryLevels([{ inventory_item_id: t.inventoryItemId, location_id: plan.locationId, stocked_quantity: t.stocked }]))
-    await inventory.updateInventoryLevels([{ inventory_item_id: s.inventoryItemId, location_id: plan.locationId, stocked_quantity: 0 }])
+    await inventory.updateInventoryLevels([{ inventory_item_id: s.inventoryItemId, location_id: plan.locationId, stocked_quantity: s.remaining }])
     undo.push(() => inventory.updateInventoryLevels([{ inventory_item_id: s.inventoryItemId, location_id: plan.locationId, stocked_quantity: s.stocked }]))
 
     /* 3. Target's landed cost (Owner prices are cost + markup). */
@@ -235,21 +304,28 @@ export async function applyCombine(container: any, plan: CombinePlan, by: { user
       undo.push(() => attrs.updateProductAttributes({ id: t.attrsId, ...Object.fromEntries(Object.entries(plan.attributes).map(([k, v]) => [k, v.from])) }))
     }
 
-    /* 5. Target keeps the source's address for redirects, and a log. */
+    /* 5. A log on the target; and, when the source is going away, its
+     *    address for redirects. */
     const [tp] = await productService.listProducts({ id: t.id }, { take: 1, select: ["id", "metadata"] })
     const productMetaBefore = { ...(tp?.metadata ?? {}) }
     const meta = { ...productMetaBefore } as Record<string, any>
     const prev = new Set<string>(Array.isArray(meta.previous_handles) ? meta.previous_handles : [])
-    prev.add(s.handle)
+    if (!s.kept) prev.add(s.handle)
     const log = Array.isArray(meta.tier_changes) ? meta.tier_changes : []
     await productService.updateProducts(t.id, { metadata: {
       ...meta,
-      previous_handles: [...prev],
-      tier_changes: [...log, { combined_from: s.id, from_tier: s.tier, qty: s.stocked, receiving: plan.history.invoice, at: new Date().toISOString(), by: by.name || by.userId || null }].slice(-20),
+      ...(prev.size ? { previous_handles: [...prev] } : {}),
+      tier_changes: [...log, { combined_from: s.id, from_tier: s.tier, qty: s.moved, source_kept: s.kept, receiving: plan.history.invoice, at: new Date().toISOString(), by: by.name || by.userId || null }].slice(-20),
     } })
     undo.push(() => productService.updateProducts(t.id, { metadata: productMetaBefore }))
 
-    /* 6. This receiving's lines now describe the target. */
+    /* 6. The receiving follows the Bill QuickBooks really has (or none),
+     *    and its lines now describe the target. */
+    if (plan.history.billWas) {
+      const history: any = container.resolve(RECEIVING_HISTORY_MODULE)
+      undo.push(await repointReceivingBill(history, plan.history.id, plan.history.billWas, plan.history.billId))
+      if (plan.history.billId) note += ` The receiving now points at Bill ${plan.history.billId} (Bill ${plan.history.billWas} was deleted in QuickBooks).`
+    }
     const { rows: [rec] } = await pg.raw(`select line_results from receiving_record where id = ?`, [plan.history.id])
     await pg.raw(
       `update receiving_record r
@@ -273,14 +349,17 @@ export async function applyCombine(container: any, plan: CombinePlan, by: { user
     throw new TierSwitchError(`Adding to the existing one failed and was undone: ${e?.message ?? "error"}`, 500)
   }
 
-  /* 7. Retire the source (soft delete: past orders keep it). After the
-   *    stock moved, a failure here is reported, not undone. */
+  /* 7. Retire the source when this receiving was all there was to it
+   *    (soft delete: past orders keep it). After the stock moved, a
+   *    failure here is reported, not undone. */
   const issues: string[] = []
-  try {
-    await deleteProductsWorkflow(container).run({ input: { ids: [s.id] } })
-    await inventory.softDeleteInventoryItems([s.inventoryItemId])
-  } catch (e: any) {
-    issues.push(`the ${s.tier} product wasn't removed (${e?.message}); it has no stock, delete it in Products`)
+  if (!s.kept) {
+    try {
+      await deleteProductsWorkflow(container).run({ input: { ids: [s.id] } })
+      await inventory.softDeleteInventoryItems([s.inventoryItemId])
+    } catch (e: any) {
+      issues.push(`the ${s.tier} product wasn't removed (${e?.message}); it has no stock, delete it in Products`)
+    }
   }
   try {
     const eventBus: any = container.resolve(Modules.EVENT_BUS)
@@ -288,6 +367,6 @@ export async function applyCombine(container: any, plan: CombinePlan, by: { user
   } catch (e: any) {
     issues.push(`prices not re-applied (${e?.message}); use Save & Apply in MBS Settings`)
   }
-  logger.info(`[tier-combine] ${s.title}: ${s.tier} ${s.id} (${s.stocked}) → ${t.tier} ${t.id}; ${note}`)
+  logger.info(`[tier-combine] ${s.title}: ${s.moved} ${s.unit} ${s.tier} ${s.id} → ${t.tier} ${t.id} (${s.kept ? `source kept with ${s.remaining}` : "source removed"}); ${note}`)
   return { note: note + (issues.length ? ` Note: ${issues.join("; ")}.` : "") }
 }

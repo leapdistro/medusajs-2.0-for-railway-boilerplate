@@ -903,6 +903,24 @@ export async function appendBillLines(
   return { id: String(updated.Id), total: Number(updated.TotalAmt) || 0, lines: (updated.Line ?? []).length }
 }
 
+/** QuickBooks answered "that object doesn't exist" (deleted there, or made
+ *  inactive): its fault code 610. A network failure or a 5xx is NOT this. */
+export function isQboNotFound(e: unknown): boolean {
+  const m = String((e as any)?.message ?? e ?? "")
+  return /"code"\s*:\s*"610"/.test(m) || /Object Not Found/i.test(m) || /wasn't found in QuickBooks/.test(m)
+}
+
+/** Live Bills carrying this bill number (QuickBooks DocNumber), oldest first.
+ *  A deleted Bill never comes back from a query. */
+export async function billsByDocNumber(qbo: QboService, conn: QboConnectionRow, docNumber: string): Promise<any[]> {
+  const fresh = await ensureFreshAccessToken(qbo, conn)
+  const json = await qboFetch(
+    fresh,
+    `/query?query=${encodeURIComponent(`select * from Bill where DocNumber = '${docNumber.replace(/'/g, "''")}'`)}&minorversion=73`,
+  )
+  return ((json?.QueryResponse?.Bill ?? []) as any[]).sort((a, b) => Number(a?.Id ?? 0) - Number(b?.Id ?? 0))
+}
+
 export async function readBill(qbo: QboService, conn: QboConnectionRow, billId: string): Promise<any> {
   const fresh = await ensureFreshAccessToken(qbo, conn)
   const bill = (await qboFetch(fresh, `/bill/${encodeURIComponent(billId)}?minorversion=73`))?.Bill
